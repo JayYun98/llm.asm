@@ -231,12 +231,16 @@ def python_checks(work, base_exporter):
     export(narrow, absent, "--quant", "q4_0", error="Q4_0 group qkv: K=32")
     cfg_path = tied / "config.json"
     config = cfg_path.read_text()
-    cfg_path.write_text(json.dumps(dict(json.loads(config), tie_word_embeddings=False)))
     try:
+        cfg_path.write_text(json.dumps(dict(json.loads(config), tie_word_embeddings=False)))
         export(tied, absent, error="checkpoint has no lm_head.weight")
+        bad_rope = json.loads(config)
+        bad_rope["text_config"]["rope_parameters"]["partial_rotary_factor"] = 0.25  # rot_dim=8
+        cfg_path.write_text(json.dumps(bad_rope))
+        export(tied, absent, "--quant", "q4_0", error="rot_dim=8 must be 0 or a multiple of 16")
     finally:
         cfg_path.write_text(config)
-    print("Exporter refusal cases: 6 PASS")
+    print("Exporter refusal cases: 7 PASS")
 
     split, exact = work / "different-layer-quants.asmbin", work / "equivalent-q8.asmbin"
     equivalent_q8(all_q4, split, (0x82, 0x28))

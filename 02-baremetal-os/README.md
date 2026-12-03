@@ -250,6 +250,8 @@ python3 scripts/verify_qwen35.py --smp 1,4,8,16
 
 The module is about 2 GB, so the guest needs `-m 4G`. The chat template is the same as for Qwen3 (`think=0` appends `<think>\n\n</think>\n\n` to the assistant turn, `think=1` appends `<think>\n`); there is no system prompt.
 
+Models with Q4_0 projection slots require `FAST_Q8=1`. The boot banner shows `Q4_0` if every quantized projection slot uses Q4_0, `Q4_0-mix` if only some do, and `Q8_0` if none do. Embeddings and the LM head stay Q8_0 in all three cases.
+
 Checks:
 - `scripts/verify_qwen35.py` boots the kernel on a fixed prompt and compares the prompt token ids and the generated ids with the Hugging Face float32 reference stored in `scripts/qwen35/golden_2b.json`. `scripts/qwen35/ref_numpy.py` is a small numpy implementation of the same model used to cross-check the layer math. Prompt `Say hi in 5 words.` gives the 19 reference prompt ids and `Hello there!` (ids 9419, 1017, 0) at 1, 4, 8 and 16 vCPUs.
 - `scripts/test_model_check_v3.py` boots damaged copies of the v3 file (truncated, descriptor table or a tensor past the end, unknown flag bits, unknown layer type, ...) and expects each one to stop with its own error line.

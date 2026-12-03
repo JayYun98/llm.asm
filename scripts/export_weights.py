@@ -1055,6 +1055,9 @@ def export_model_v3(model_dir: str, out_path: str, max_seq_len: int = 4096, scal
     rp = tcfg.get("rope_parameters", {})
     rope_theta = float(rp["rope_theta"] if "rope_theta" in rp else tcfg["rope_theta"])
     rot_dim = int(head_dim * float(rp.get("partial_rotary_factor", 1.0)))
+    # The NASM loader treats 0 as full rotary and otherwise requires 16-wide blocks.
+    if not (0 <= rot_dim <= head_dim and rot_dim % 16 == 0):
+        raise ExportError(f"rot_dim={rot_dim} must be 0 or a multiple of 16 up to head_dim={head_dim}")
     tie_emb = bool(cfg.get("tie_word_embeddings", tcfg.get("tie_word_embeddings", True)))
     n_lk, n_lv = int(tcfg.get("linear_num_key_heads", 0)), int(tcfg.get("linear_num_value_heads", 0))
     lk_dim, lv_dim = int(tcfg.get("linear_key_head_dim", 0)), int(tcfg.get("linear_value_head_dim", 0))
