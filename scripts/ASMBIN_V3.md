@@ -1,8 +1,8 @@
 # .asmbin v3: Qwen3.5-2B layout
 
 Written by `scripts/export_weights.py` when `config.json` describes a Qwen3.5 text decoder (hybrid Gated DeltaNet + gated full attention). Qwen3 models keep producing the original v1 (fp32 scales) and v2 (fp16 scales, default) files, byte for byte. The v1/v2 layout is the 128-byte-header, uniform-layer-stride one described in the docstring of `export_weights.py`.
-Version 3 is reserved for this Qwen3.5 hybrid DeltaNet layout. The writer only supports tied embeddings (`tie_word_embeddings=true`): there is no separate `lm_head` slot, so an untied config is rejected before any output is written.
-`scripts/verify_export_qwen35.py` re-reads a v3 file through the header and descriptor table and compares every tensor with the Hugging Face weights.
+Version 3 is reserved for the Qwen3.5 hybrid layout. Plain v3 files have Q8_0 projections and tied embeddings. Extended v3 uses `HDR_FLAG2_EXT_QUANT` (`flags2 & 0x04`) for Q4_0 projection slots and/or an untied Q8_0 `lm_head`. Plain v3 exports keep the same bytes. Readers that do not recognize the capability reject extended files.
+`scripts/verify_export_qwen35.py` re-reads either layout through the header and descriptor table and compares every tensor with the Hugging Face weights.
 
 All integers are little endian. Every tensor and section start is 64-byte aligned. Offsets are absolute from the start of the file. The values in the last column are those of Qwen3.5-2B.
 
@@ -41,7 +41,7 @@ All integers are little endian. Every tensor and section start is 64-byte aligne
 | 156 | u32 | lin_v_dim | 128 |
 | 160 | u32 | conv_k | 4 |
 | 164 | u32 | rot_dim | 64 (= int(256 * partial_rotary_factor 0.25); Qwen3: head_dim) |
-| 168 | u32 | flags2 | 3 = ATTN_OUT_GATE(1) \| NORMS_1PW_BAKED(2) |
+| 168 | u32 | flags2 | 3 = ATTN_OUT_GATE(1) \| NORMS_1PW_BAKED(2); EXT_QUANT = 0x04 |
 | 172 | u32 | reserved | 0 |
 | **176** | u32 | **tok_endoftext** | 248044  |
 | 180 | u32 | tok_im_start | 248045 |
@@ -53,14 +53,17 @@ All integers are little endian. Every tensor and section start is 64-byte aligne
 | 204 | u32 | tok_nl | 198 (`\n`) |
 | 208 | u32 | tok_nl2 | 271 (`\n\n`) |
 | 212 | u32 | argmax_limit | 248077 (valid token ids are < this; rows 248077..248319 are junk, never argmax/sample them) |
-| 216..255 | | reserved | 0 |
+| 216 | u64 | off_lm_head | 0 for tied, otherwise absolute offset of a separate Q8_0 `[vocab_size][dim]` under EXT_QUANT |
+| 224..255 | | reserved | 0 |
 
 All `tok_*`/`argmax_limit` fields are 0 for Qwen3 files: the kernel then uses its built-in Qwen3 ids and vocab_size.
 A reader of the format should treat `argmax_limit` as the number of sampleable ids.
+`TIED_EMB` in `flags` is set exactly when `off_lm_head` is zero. An untied head uses the same row layout and scale width as the embedding, starts at a 64-byte aligned offset beyond the header, and must fit within `file_size`. The embedding always stays Q8_0.
 
 ## Descriptor table (at off_layer_table = 256, 24 x 136 B)
 
-Entry l: `u32 type; u32 reserved(0); u64 slot[16]` (slot value = absolute file offset, 0 = unused). Slot i at entry + 8 + 8*i.
+Entry l: `u32 type; u32 quant; u64 slot[16]` (slot value = absolute file offset, 0 = unused). Slot i at entry + 8 + 8*i.
+`quant` is zero without EXT_QUANT. With EXT_QUANT, slot `i` in `2..5` uses code `(quant >> (2 * (i - 2))) & 3`: 0 is Q8_0, 2 is Q4_0, and codes 1 and 3 are invalid. Bits 8..31 must be zero. Each layer has its own word, and all rows of a fused slot share its code.
 Types: **0 = full attention** (same type id as in v1/v2; the gate / partial rope behaviour is selected by header flags2 / rot_dim),
 **1 = Gated DeltaNet**.
 
@@ -68,10 +71,10 @@ Types: **0 = full attention** (same type id as in v1/v2; the gate / partial rope
 |---|---|---|
 | 0 | in_norm f32[2048], **1+w** | same |
 | 1 | post_norm f32[2048], **1+w** | same |
-| 2 | W_proj Q8, K=2048, 5120 rows: `[q 2048 \| k 512 \| v 512 \| gate 2048]` | W_proj Q8, K=2048, 8192 rows: `[qkv 6144 \| z 2048]` |
-| 3 | W_out Q8 = o_proj, M=2048, K=2048 | W_out Q8 = out_proj, M=2048, K=2048 |
-| 4 | W_gateup Q8, K=2048, 12288 rows `[gate_proj 6144 \| up_proj 6144]` | same |
-| 5 | W_down Q8, M=2048, K=6144 | same |
+| 2 | W_proj, K=dim, M=q_dim + 2*kv_dim (+ q_dim if gated): `[q \| k \| v \| gate?]` | W_proj, K=dim, M=2*Hk*Dk + 2*Hv*Dv: `[qkv \| z]` |
+| 3 | W_out (o_proj), M=dim, K=q_dim | W_out (out_proj), M=dim, K=Hv*Dv |
+| 4 | W_gateup, K=dim, M=2*hidden_dim: `[gate_proj \| up_proj]` | same |
+| 5 | W_down, M=dim, K=hidden_dim | same |
 | 6 | q_norm f32[256], **1+w** | conv_w f32 **[4][6144]** tap-major |
 | 7 | k_norm f32[256], **1+w** | negExpA f32[16] = -exp(A_log) |
 | 8 | 0 | dt_bias f32[16] |
@@ -88,6 +91,7 @@ Details:
 - negExpA is computed as `float32(-exp(float64(A_log)))`. Decay is `g = negExpA * softplus(a + dt_bias)`.
 - Norm `1+w` is baked (flags2 bit 1): kernel multiplies by the stored value directly. The DeltaNet gated norm uses the stored plain `w`.
 - Q8 matmul constraints satisfied: all K in {2048, 6144}, multiples of 32, <= 16384.
+- Extended layer tensors must start on a 64-byte boundary beyond the header. For projection slots, the loader computes each extent from that slot's M, K and row format and checks it against `file_size`.
 
 ## Q8_0 matrix encoding (identical to Qwen3 files)
 
@@ -95,11 +99,29 @@ Per row (K elements): `K` int8 (symmetric, [-127,127], blocks of 32) followed by
 Row stride: K=2048 -> 2176 B, K=6144 -> 6528 B (both multiples of 64). Matrix bytes = M * stride.
 Blocks whose amax is so small that the fp16 scale underflows quantize to 0 (error <= amax <= ~1e-37; 896 such blocks in layer 0 `in_proj_qkv`, dead channels).
 
+## Q4_0 matrix encoding (identical to Qwen3 v4)
+
+Q4_0 slots require K to be a multiple of 64 and `FP16_SCALES` to be set. Each row has `K/2` packed bytes followed by `K/32` fp16 scales, for stride `K/2 + K/16`. In each group of 64 weights, packed byte j holds the code for weight j in its low nibble and weight j+32 in its high nibble. Subtract 8 from the unsigned code, then multiply by the scale of its block of 32. The loader rejects Q4_0 slots in `FAST_Q8=0` builds; extended files with only Q8_0 slots can still load there.
+
 ## Section order in the file
 
 1. Header 0..255; descriptor table 256..(256+3264); tokenizer blob (off_tokenizer, internal layout unchanged: 64 B sub-header `u64 off_byte_to_tok, off_tok_offsets, off_tok_bytes, off_merge_ht`, then `u32 byte_to_tok[256]`, `u32 tok_offsets[vocab+1]`, token bytes, 2^19 x 16 B merge entries `{u64 key=(id_a<<32)|id_b, u32 merged_id, u32 rank}`, Fibonacci hash `(key*0x9E3779B97F4A7C15)>>45`, linear probe, empty rank 0xFFFFFFFF).
-2. Embedding Q8 `[248320][2048]` (tied lm_head), 540,344,320 bytes = 248320 x 2176.
+2. Embedding Q8 `[248320][2048]`, 540,344,320 bytes = 248320 x 2176.
 3. Layers 0..23, each: in_norm, [q_norm, k_norm | conv_w, negExpA, dt_bias, gnorm_w, W_b, W_a], post_norm, W_proj, W_out, W_gateup, W_down; each tensor 64-aligned, layer padded to 64.
-4. final_norm f32[2048], **1+w**, then file padded to 64.
+4. final_norm f32[2048], **1+w**; optional 64-aligned Q8_0 `lm_head` when the checkpoint has `tie_word_embeddings=false`. The file is padded to 64.
 
-Total file: 2,015,746,176 B.
+Total plain v3 file for Qwen3.5-2B: 2,015,746,176 B.
+
+## Export and verify
+
+```sh
+python3 scripts/export_weights.py --model-dir HF_DIR --out mixed.asmbin --quant q4_0 --keep-q8 o,down
+python3 scripts/verify_export_qwen35.py --model-dir HF_DIR --asmbin mixed.asmbin
+python3 scripts/test_qwen35_v3.py --native
+# On Linux/ARM64 with NASM, x86-64 GNU binutils and QEMU user mode:
+LD=x86_64-linux-gnu-ld python3 scripts/test_qwen35_v3.py --native --runner 'qemu-x86_64 -cpu max'
+```
+
+`--keep-q8` (also `--q8-keep`) takes any of `qkv`, `o`, `gate_up`, and `down`. `qkv` covers the whole fused slot, including the full-attention gate or DeltaNet z. With `--quant q4_0`, the other slots use Q4_0. Untied configs require a checkpoint `lm_head.weight` of shape `[vocab_size, dim]`; it is exported as Q8_0 regardless of projection format.
+
+The synthetic test also runs without `--native` to check export and the Python verifier. The native test links the production NASM loader and forward pass and compares exact activation taps and logits between Q4_0 and equivalent Q8_0 weights for both layer types. It also checks the slot extents and loader refusals.
