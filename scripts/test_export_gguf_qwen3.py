@@ -74,7 +74,8 @@ def matrix(k, m, salt):
         for block in range(k // 32):
             bits = (0x8000, 0x0001, 0xA234, 0x2270, 0x2400)[(row + block + salt) % 5]
             scales.append(struct.pack("<H", bits))
-            codes.append(bytes((salt * 19 + row * 53 + block * 11 + j * 3) % 256 for j in range(32)))
+            start = salt * 19 + row * 53 + block * 11
+            codes.append(struct.pack("<32b", *((start + j * 3) % 255 - 127 for j in range(32))))
         wire.append(b"".join(s + q for s, q in zip(scales, codes)))
         split.append(b"".join(codes + scales))
     return (k, m), 8, *(b"".join(seq) * (m // period) + b"".join(seq[:m % period]) for seq in (wire, split))
@@ -189,6 +190,25 @@ def convert(source, dest, *args):
                           capture_output=True, text=True, timeout=60)
 
 
+def verify_metadata_variants(root, metadata, tensors, tied_export):
+    fields = {
+        **metadata,
+        "qwen3.attention.head_count": (9, (4, [4, 4])),
+        "qwen3.attention.head_count_kv": (9, (4, [1, 1])),
+        "tokenizer.ggml.eot_token_id": (4, 151645),
+        "tokenizer.ggml.eom_token_id": (4, 151643),
+    }
+    del fields["qwen3.rope.freq_base"]
+    src, dst = root / "metadata.gguf", root / "metadata.asmbin"
+    encode_gguf(src, fields, tensors)
+    result = convert(src, dst)
+    assert result.returncode == 0, result.stderr
+    expected = bytearray(tied_export.read_bytes())
+    struct.pack_into("<f", expected, 44, 10_000.0)
+    assert dst.read_bytes() == expected, "expected only the RoPE base to change"
+    print("PASS uniform head counts, representable stop IDs and default RoPE base")
+
+
 def verify_refusals(root, metadata, tensors):
     src, dst = root / "bad.gguf", root / "keep.asmbin"
     dst.write_bytes(b"previous export")
@@ -207,7 +227,12 @@ def verify_refusals(root, metadata, tensors):
     refused("only unscaled RoPE", fields={**metadata, "qwen3.rope.scaling.type": (8, "yarn")})
     refused("only unscaled RoPE", fields={**metadata, "qwen3.rope.scaling.factor": (6, 2.0)})
     refused("--max-seq-len must be positive", args=("--max-seq-len", "257"))
+    for key, counts in (("head_count", [4, 8]), ("head_count_kv", [1])):
+        refused(f"qwen3.attention.{key}: expected 2 identical integer head counts",
+                fields={**metadata, f"qwen3.attention.{key}": (9, (4, counts))})
     refused("expected stock Qwen3", fields={**metadata, "tokenizer.ggml.pre": (8, "llama-bpe")})
+    for key in ("tokenizer.ggml.eot_token_id", "tokenizer.ggml.eom_token_id"):
+        refused(f"{key}: unsupported stop token ID 151669", fields={**metadata, key: (4, 151669)})
     refused("tokenizer merge 0: unknown piece", fields={**metadata, "tokenizer.ggml.merges": (9, (8, ["x y"]))})
     emb = tensors["token_embd.weight"]
     refused("expected GGML Q8_0", entries={**tensors, "output.weight": (emb[0], 41, *emb[2:])})
@@ -219,6 +244,9 @@ def verify_refusals(root, metadata, tensors):
     refused("unexpected GGUF tensor", entries={**tensors, "blk.0.attn_q.bias": norm})
     refused("overlapping GGUF tensor payloads", overlap=True)
     refused("payload extends past end of GGUF", truncate=True)
+    dims, kind, wire, split = emb
+    # The last weight is in the second chunk, after the temporary output has data.
+    refused("Q8_0 weight code -128", entries={**tensors, "token_embd.weight": (dims, kind, wire[:-1] + b"\x80", split)})
 
 
 def verify_engine(engine, models, root):
@@ -261,6 +289,7 @@ def main():
             verify_asmbin(out, entries, tied)
             print(f"PASS {label}: every tensor byte, header, byte alphabet, decoded pieces and BPE merges")
             models.append(out)
+        verify_metadata_variants(root, metadata, tensors, models[0])
         verify_refusals(root, metadata, tensors)
         if engine:
             verify_engine(engine, models, root)
