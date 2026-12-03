@@ -94,6 +94,41 @@ class MergeSafetensorsTests(unittest.TestCase):
             self.assertEqual(os.readlink(output), target.name)
             self.assertEqual(target.read_bytes(), shard.read_bytes())
 
+    def test_new_output_after_symlink_parent_component(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            release = root / "release"
+            (release / "current").mkdir(parents=True)
+            (root / "active").symlink_to("release/current", target_is_directory=True)
+            shard = root / "shard"
+            make_shard(shard, "x", b"abc")
+
+            result = subprocess.run([sys.executable, SCRIPT, root / "active/../out", shard],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((release / "out").read_bytes(), shard.read_bytes())
+            self.assertEqual(set(release.iterdir()), {release / "current", release / "out"})
+            self.assertFalse((root / "out").exists())
+
+    def test_read_only_output_is_not_replaced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shard, output, link = (Path(tmp) / name for name in ("shard", "out", "link"))
+            make_shard(shard, "x", b"abc")
+            output.write_bytes(b"previous output")
+            output.chmod(0o444)
+            if os.access(output, os.W_OK):
+                self.skipTest("current user has write access to mode 0444")
+            link.symlink_to(output.name)
+
+            for dest in (output, link):
+                with self.subTest(dest=dest):
+                    result = subprocess.run([sys.executable, SCRIPT, dest, shard],
+                                            capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(output.read_bytes(), b"previous output")
+                    self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o444)
+                    self.assertEqual(os.readlink(link), output.name)
+
     def test_rejects_output_symlink_through_missing_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             shard, target, output = (Path(tmp) / name for name in ("shard", "target", "out"))

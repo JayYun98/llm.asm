@@ -12,6 +12,7 @@ output symlink is followed to its target.
 """
 import json
 import os
+from pathlib import Path
 import stat
 import struct
 import sys
@@ -37,10 +38,18 @@ def main() -> int:
         if any(os.path.samestat(existing, os.stat(shard)) for shard in shards):
             print("output must not be an input shard", file=sys.stderr)
             return 2
+        # Replacing a directory entry does not check write access to the file.
+        os.close(os.open(out_path, os.O_WRONLY | os.O_NONBLOCK))
         target = os.path.realpath(out_path)
     else:
         while os.path.islink(target):
             target = os.path.join(os.path.dirname(target), os.readlink(target))
+
+    # Resolve the real parent before tempfile can normalize away a symlink/..
+    # combination. strict=True also rejects a missing directory before "..".
+    parent, name = os.path.split(target)
+    out_dir = Path(parent or ".").resolve(strict=True)
+    target = os.path.join(out_dir, name)
 
     tensors = []  # (name, meta, shard_path, shard_data_base)
     for path in shards:
@@ -63,7 +72,6 @@ def main() -> int:
     hb = json.dumps(out_header).encode()
     hb += b" " * ((8 - len(hb) % 8) % 8)
 
-    out_dir = os.path.dirname(target) or "."
     with tempfile.TemporaryDirectory(dir=out_dir) as tmp_dir:
         tmp_path = os.path.join(tmp_dir, "merged")
         with open(tmp_path, "wb") as out:
