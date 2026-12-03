@@ -1828,29 +1828,6 @@ parse_f32_sci:
     jl      .apply_sign
     cmp     r10, 38
     jg      .invalid
-    jne     .pad
-
-    ; Only exponent 38 can straddle overflow. Compare decimal digits to the
-    ; exact midpoint because FP64 rounds some decimals below it to the midpoint.
-    lea     rdx, [rel f32_overflow_mid]
-    mov     ecx, f32_overflow_mid_len
-.compare_mid:
-    mov     al, [rsi]
-    inc     rsi
-    cmp     al, '.'
-    je      .compare_mid
-    cmp     al, '0'
-    jb      .pad
-    cmp     al, '9'
-    ja      .pad
-    cmp     al, [rdx]
-    jb      .pad
-    ja      .invalid
-    inc     rdx
-    dec     ecx
-    jnz     .compare_mid
-    jmp     .invalid
-
 .pad:
     ; Equivalent literals use the same coefficient and power of ten.
     cmp     r11d, 18
@@ -1860,8 +1837,9 @@ parse_f32_sci:
     jmp     .pad
 .scale:
     vcvtsi2sd xmm0, xmm0, r9
-    sub     r10d, 17
-    mov     ecx, r10d
+    lea     ecx, [r10 - 17]
+    mov     r11d, ecx
+    test    ecx, ecx
     jns     .power
     neg     ecx
 .power:
@@ -1877,18 +1855,130 @@ parse_f32_sci:
     vmulsd  xmm1, xmm1, xmm1
     jmp     .pow_lp
 .apply_power:
-    test    r10d, r10d
+    test    r11d, r11d
     js      .divide
     vmulsd  xmm0, xmm0, xmm2
-    jmp     .to_f32
+    jmp     .bracket
 .divide:
     vdivsd  xmm0, xmm0, xmm2
-.to_f32:
-    vcvtsd2ss xmm0, xmm0, xmm0
-    vmovd   eax, xmm0
+.bracket:
+    ; FP64 locates the adjacent FP32 pair. Decide rounding from the original
+    ; decimal digits so neither truncation nor FP64 rounding can break a tie.
+    vcvtsd2ss xmm3, xmm0, xmm0
+    vmovd   eax, xmm3
+    mov     r9d, 0x7f7fffff
     cmp     eax, 0x7f800000
-    jne     .apply_sign
-    mov     eax, 0x7f7fffff             ; exact range check already proved it finite
+    je      .midpoint
+    vcvtss2sd xmm3, xmm3, xmm3
+    vucomisd xmm0, xmm3
+    je      .apply_sign
+    mov     r9d, eax                    ; lower float if FP64 > rounded float
+    ja      .midpoint
+    dec     r9d
+.midpoint:
+    ; Above the lower float with significand m, the midpoint is (2m+1)*2^e.
+    ; Here e ranges from -150 to 103, including the overflow midpoint.
+    mov     edx, r9d
+    shr     edx, 23
+    mov     eax, r9d
+    and     eax, 0x007fffff
+    test    edx, edx
+    jz      .subnormal
+    or      eax, 0x00800000
+    sub     edx, 151
+    jmp     .decimal_mid
+.subnormal:
+    mov     edx, -150
+.decimal_mid:
+    lea     eax, [rax*2 + 1]
+    push    rbx
+    push    r12
+    sub     rsp, 128                   ; reversed digits; at most 113 for (2m+1)*5^150
+    mov     r11d, edx
+    mov     r12d, 2
+    test    edx, edx
+    jns     .seed_digits
+    sub     r10d, edx                   ; 2^e = 5^(-e) * 10^e
+    neg     r11d
+    mov     r12d, 5
+.seed_digits:
+    xor     edi, edi
+    mov     ecx, 10
+.seed_digit:
+    xor     edx, edx
+    div     ecx
+    mov     [rsp + rdi], dl
+    inc     edi
+    test    eax, eax
+    jnz     .seed_digit
+.multiply:
+    test    r11d, r11d
+    jz      .compare_exp
+    xor     ebx, ebx
+    xor     eax, eax                    ; carry from the previous digit
+.multiply_digit:
+    movzx   edx, byte [rsp + rbx]
+    imul    edx, r12d
+    add     eax, edx
+    xor     edx, edx
+    div     ecx
+    mov     [rsp + rbx], dl
+    inc     ebx
+    cmp     ebx, edi
+    jb      .multiply_digit
+    test    eax, eax
+    jz      .next_power
+    mov     [rsp + rdi], al
+    inc     edi
+.next_power:
+    dec     r11d
+    jmp     .multiply
+.compare_exp:
+    dec     edi
+    cmp     r10d, edi
+    jl      .round_down
+    jg      .round_up
+.compare_digit:
+    movzx   eax, byte [rsi]
+    inc     rsi
+    cmp     al, '.'
+    je      .compare_digit
+    sub     eax, '0'
+    cmp     eax, 9
+    ja      .mid_tail
+    cmp     al, [rsp + rdi]
+    jb      .round_down
+    ja      .round_up
+    dec     edi
+    jns     .compare_digit
+.input_tail:
+    movzx   eax, byte [rsi]
+    inc     rsi
+    cmp     al, '.'
+    je      .input_tail
+    sub     eax, '0'
+    cmp     eax, 9
+    ja      .round_even
+    test    eax, eax
+    jz      .input_tail
+    jmp     .round_up
+.mid_tail:
+    cmp     byte [rsp + rdi], 0
+    jne     .round_down
+    dec     edi
+    jns     .mid_tail
+.round_even:
+    test    r9b, 1
+    jz      .round_down
+.round_up:
+    inc     r9d
+.round_down:
+    mov     eax, r9d
+    add     rsp, 128
+    pop     r12
+    pop     rbx
+    cmp     eax, 0x7f800000
+    je      .invalid
 .apply_sign:
     test    r8b, 1
     jz      .return
@@ -1973,8 +2063,6 @@ md_one:     dq 1.0
 md_half:    dq 0.5
 md_1e6:     dq 1000000.0
 md_1e9:     dq 1000000000.0
-f32_overflow_mid: db "340282356779733661637539395458142568448" ; 2^128 - 2^103
-f32_overflow_mid_len equ $ - f32_overflow_mid
 
 flg_data:          db "--data", 0
 flg_steps:         db "--steps", 0

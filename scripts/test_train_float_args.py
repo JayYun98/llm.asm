@@ -69,6 +69,20 @@ class FloatArgumentTests(unittest.TestCase):
             with self.subTest(literal=literal):
                 self.assert_rejected("--lr", literal)
 
+    def test_rounding_midpoints(self):
+        for literal, bits in [
+            ("7.006492321624085355e-46", 0x00000001),
+            ("0.0999999977648258209228515625", 0x3dcccccc),
+            ("0.09999999776482582093", 0x3dcccccd),
+            ("8388617.4999999999999999999", 0x4b000009),
+            ("8388617.5", 0x4b00000a),
+        ]:
+            with self.subTest(literal=literal):
+                result, dump = self.train("--lr", literal)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                actual = (dump / "meta.bin").read_bytes()[40:44]
+                self.assertEqual(actual, struct.pack("<I", bits))
+
     def test_invalid_learning_rate(self):
         for literal in (
             "", ".", "-.e4", "e-4", "+", "--2", "1.2.3", "1oops", "2e-4oops",
