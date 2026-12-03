@@ -50,6 +50,25 @@ class FloatArgumentTests(unittest.TestCase):
                 actual = (dump / "meta.bin").read_bytes()[40:44]
                 self.assertEqual(actual, struct.pack("<f", expected))
 
+    def test_equivalent_decimals_at_range_limits(self):
+        overflow_midpoint = (1 << 128) - (1 << 103)
+        for literal, bits in [
+            ("3.4028235677973366e38", 0x7f7fffff),
+            ("0.000034028235677973366e43", 0x7f7fffff),
+            (str(overflow_midpoint - 1), 0x7f7fffff),
+            ("-" + str(overflow_midpoint - 1), 0xff7fffff),
+            ("1" + "0" * 430 + "e-430", 0x3f800000),
+            ("0." + "0" * 430 + "1e431", 0x3f800000),
+        ]:
+            with self.subTest(literal=literal):
+                result, dump = self.train("--lr", literal)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                actual = (dump / "meta.bin").read_bytes()[40:44]
+                self.assertEqual(actual, struct.pack("<I", bits))
+        for literal in (str(overflow_midpoint), str(overflow_midpoint + 1), "-" + str(overflow_midpoint)):
+            with self.subTest(literal=literal):
+                self.assert_rejected("--lr", literal)
+
     def test_invalid_learning_rate(self):
         for literal in (
             "", ".", "-.e4", "e-4", "+", "--2", "1.2.3", "1oops", "2e-4oops",

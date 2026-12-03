@@ -1727,57 +1727,68 @@ join_path:
 
 ; parse_f32_sci(const char *s) -> xmm0, CF=1 on error
 parse_f32_sci:
-    vxorpd  xmm0, xmm0, xmm0
-    vmovsd  xmm1, [rel md_ten]
-    xor     edx, edx                    ; mantissa digits
+    xor     esi, esi                    ; first nonzero mantissa digit, or null
+    xor     r8d, r8d                    ; sign, decimal point, any digit, exponent sign
+    xor     r9d, r9d                    ; first 18 significant digits
+    mov     r10, -1                     ; exponent of the first significant digit
+    xor     r11d, r11d                  ; number of stored digits
     cmp     byte [rdi], '-'
-    sete    cl
+    sete    r8b
     je      .skip_sign
     cmp     byte [rdi], '+'
-    jne     .int_lp
+    jne     .mantissa
 .skip_sign:
     inc     rdi
-.int_lp:
+.mantissa:
     movzx   eax, byte [rdi]
     sub     eax, '0'
     cmp     eax, 9
     ja      .chk_dot
-    vmulsd  xmm0, xmm0, xmm1
-    vcvtsi2sd xmm2, xmm2, eax
-    vaddsd  xmm0, xmm0, xmm2
-    inc     edx
+    or      r8b, 4
+    test    eax, eax
+    jnz     .significant
+    test    rsi, rsi
+    jnz     .significant
+    test    r8b, 2
+    jz      .next
+    dec     r10                         ; leading fractional zero
+    jmp     .next
+.significant:
+    test    rsi, rsi
+    cmovz   rsi, rdi
+    test    r8b, 2
+    jnz     .accumulate
+    inc     r10                         ; significant digit before the point
+.accumulate:
+    cmp     r11d, 18
+    jae     .next
+    imul    r9, r9, 10
+    add     r9, rax
+    inc     r11d
+.next:
     inc     rdi
-    jmp     .int_lp
+    jmp     .mantissa
 .chk_dot:
     cmp     byte [rdi], '.'
     jne     .chk_exp
+    test    r8b, 2
+    jnz     .invalid
+    or      r8b, 2
     inc     rdi
-    vmovsd  xmm3, [rel md_tenth]
-.frac_lp:
-    movzx   eax, byte [rdi]
-    sub     eax, '0'
-    cmp     eax, 9
-    ja      .chk_exp
-    vcvtsi2sd xmm2, xmm2, eax
-    vmulsd  xmm2, xmm2, xmm3
-    vaddsd  xmm0, xmm0, xmm2
-    vmulsd  xmm3, xmm3, [rel md_tenth]
-    inc     edx
-    inc     rdi
-    jmp     .frac_lp
+    jmp     .mantissa
 .chk_exp:
-    test    edx, edx
+    test    r8b, 4
     jz      .invalid
     mov     al, [rdi]
     test    al, al
-    jz      .apply_sign
+    jz      .range
     or      al, 0x20
     cmp     al, 'e'
     jne     .invalid
     inc     rdi
     cmp     byte [rdi], '-'
     jne     .chk_plus
-    vmovsd  xmm1, [rel md_tenth]
+    or      r8b, 8
     jmp     .skip_exp_sign
 .chk_plus:
     cmp     byte [rdi], '+'
@@ -1785,41 +1796,106 @@ parse_f32_sci:
 .skip_exp_sign:
     inc     rdi
 .exp_num:
-    mov     rsi, rdi
-    xor     r9d, r9d
-    mov     edx, 400                    ; beyond the FP64-to-FP32 scaling range
+    mov     rcx, rdi
+    xor     edx, edx
 .exp_lp:
     movzx   eax, byte [rdi]
     sub     eax, '0'
     cmp     eax, 9
     ja      .exp_apply
-    imul    r9d, r9d, 10
-    add     r9d, eax
-    cmp     r9d, edx
-    cmova   r9d, edx
+    imul    edx, edx, 10
+    add     edx, eax
+    mov     eax, 1000000               ; beyond Linux argv length plus the FP32 exponent range
+    cmp     edx, eax
+    cmova   edx, eax
     inc     rdi
     jmp     .exp_lp
 .exp_apply:
-    cmp     rdi, rsi
+    cmp     rdi, rcx
     je      .invalid
     cmp     byte [rdi], 0
     jne     .invalid
-    test    r9d, r9d
+    test    r8b, 8
+    jz      .adjust
+    neg     rdx
+.adjust:
+    add     r10, rdx
+.range:
+    xor     eax, eax
+    test    rsi, rsi
     jz      .apply_sign
-.exp_mul:
-    vmulsd  xmm0, xmm0, xmm1
-    dec     r9d
-    jnz     .exp_mul
-.apply_sign:
-    test    cl, cl
-    jz      .to_f32
-    vxorpd  xmm0, xmm0, [rel md_signbit]
+    cmp     r10, -46
+    jl      .apply_sign
+    cmp     r10, 38
+    jg      .invalid
+    jne     .pad
+
+    ; Only exponent 38 can straddle overflow. Compare decimal digits to the
+    ; exact midpoint because FP64 rounds some decimals below it to the midpoint.
+    lea     rdx, [rel f32_overflow_mid]
+    mov     ecx, f32_overflow_mid_len
+.compare_mid:
+    mov     al, [rsi]
+    inc     rsi
+    cmp     al, '.'
+    je      .compare_mid
+    cmp     al, '0'
+    jb      .pad
+    cmp     al, '9'
+    ja      .pad
+    cmp     al, [rdx]
+    jb      .pad
+    ja      .invalid
+    inc     rdx
+    dec     ecx
+    jnz     .compare_mid
+    jmp     .invalid
+
+.pad:
+    ; Equivalent literals use the same coefficient and power of ten.
+    cmp     r11d, 18
+    je      .scale
+    imul    r9, r9, 10
+    inc     r11d
+    jmp     .pad
+.scale:
+    vcvtsi2sd xmm0, xmm0, r9
+    sub     r10d, 17
+    mov     ecx, r10d
+    jns     .power
+    neg     ecx
+.power:
+    vmovsd  xmm1, [rel md_ten]
+    vmovsd  xmm2, [rel md_one]
+.pow_lp:
+    shr     ecx, 1
+    jnc     .pow_next
+    vmulsd  xmm2, xmm2, xmm1
+.pow_next:
+    test    ecx, ecx
+    jz      .apply_power
+    vmulsd  xmm1, xmm1, xmm1
+    jmp     .pow_lp
+.apply_power:
+    test    r10d, r10d
+    js      .divide
+    vmulsd  xmm0, xmm0, xmm2
+    jmp     .to_f32
+.divide:
+    vdivsd  xmm0, xmm0, xmm2
 .to_f32:
     vcvtsd2ss xmm0, xmm0, xmm0
     vmovd   eax, xmm0
-    add     eax, eax                    ; discard sign
-    cmp     eax, 0xFF000000             ; shifted FP32 infinity
-    cmc
+    cmp     eax, 0x7f800000
+    jne     .apply_sign
+    mov     eax, 0x7f7fffff             ; exact range check already proved it finite
+.apply_sign:
+    test    r8b, 1
+    jz      .return
+    or      eax, 0x80000000
+.return:
+    vmovd   xmm0, eax
+    clc
     ret
 .invalid:
     stc
@@ -1893,11 +1969,12 @@ write_f64_ndp:
 section .rodata
 align 16
 md_ten:     dq 10.0
-md_tenth:   dq 0.1
+md_one:     dq 1.0
 md_half:    dq 0.5
 md_1e6:     dq 1000000.0
 md_1e9:     dq 1000000000.0
-md_signbit: dq 0x8000000000000000, 0
+f32_overflow_mid: db "340282356779733661637539395458142568448" ; 2^128 - 2^103
+f32_overflow_mid_len equ $ - f32_overflow_mid
 
 flg_data:          db "--data", 0
 flg_steps:         db "--steps", 0
