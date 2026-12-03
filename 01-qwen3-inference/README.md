@@ -39,7 +39,9 @@ make inference
 
 The importer accepts a single little endian GGUF v3 with dense Qwen3 tensors, full attention, unscaled RoPE, and the stock `gpt2` / `qwen2` byte BPE tokenizer. All matrices must be Q8_0 and all norm vectors F32. When the GGUF has `output.weight`, the importer writes a separate Q8_0 output matrix. Otherwise the head uses the embeddings.
 
-The importer copies the FP16 scale and signed weight bytes into `.asmbin` v2 rows without quantizing them again. It copies F32 norms as is. The runtime uses its built-in Qwen3 chat template. Use `--pretok` for Qwen prompt splitting. The engine does not apply the GGUF chat template or text normalization.
+Attention and KV head counts can be scalars or arrays with the same count in every layer. If `qwen3.rope.freq_base` is absent, the base defaults to 10,000 as in llama.cpp. Any declared EOT or EOM must use one of the engine's two stop tokens: `<|im_end|>` (151645) or `<|endoftext|>` (151643).
+
+The importer copies the FP16 scale and signed weight bytes into `.asmbin` v2 rows without quantizing them again. It rejects the weight code `-128` because the engine supports `-127` through `127`. It copies F32 norms as is. The runtime uses its built-in Qwen3 chat template. Use `--pretok` for Qwen prompt splitting. The engine does not apply the GGUF chat template or text normalization.
 
 The output context defaults to the smaller of 4,096 and the GGUF context length. Set `--max-seq-len N` to choose a different limit. The engine's `-c` flag sets the context for a run, up to the limit in the file.
 
