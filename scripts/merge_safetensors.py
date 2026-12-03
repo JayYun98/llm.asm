@@ -39,7 +39,7 @@ def main() -> int:
             print("output must not be an input shard", file=sys.stderr)
             return 2
         # Replacing a directory entry does not check write access to the file.
-        os.close(os.open(out_path, os.O_WRONLY | os.O_NONBLOCK))
+        os.close(os.open(out_path, os.O_WRONLY | getattr(os, "O_NONBLOCK", 0)))
         target = os.path.realpath(out_path)
     else:
         while os.path.islink(target):
