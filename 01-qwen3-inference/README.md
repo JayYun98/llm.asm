@@ -168,6 +168,12 @@ Reported in #66 on a Xeon Gold 5418Y (single-DIMM, memory-bandwidth bound): huge
 
 ---
 
+## Ternary Bonsai 2.5 27B (Linux AVX2)
+
+Use the separate `make inference-qwen35` target and the exact conversion and
+raw token command in the [v3 format guide](../scripts/ASMBIN_V3.md#ternary-bonsai-25-27b-text-extension-linux).
+The default `build/asm-llm` remains the dense Qwen3 executable.
+
 ## CLI Reference
 
 | Flag | Default | Description |

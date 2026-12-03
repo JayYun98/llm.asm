@@ -41,6 +41,29 @@ default rel
 %define AVX1 0
 %endif
 
+%ifdef TERNARY_Q2
+%ifdef BARE_METAL
+%error "TERNARY_Q2 requires the Phase 1 Linux build"
+%endif
+%ifndef QWEN35
+%error "TERNARY_Q2 requires QWEN35"
+%endif
+%if AVX1 || SSE2
+%error "TERNARY_Q2 requires AVX2"
+%endif
+extern ternary_fwht_f32
+extern q2_0_unpack_f32
+extern matmul_q2_0_f32
+%endif
+
+%ifdef QWEN35
+%ifdef TERNARY_Q2
+%define V3_TENSOR_FLAGS (HDR_FLAG2_EXT_QUANT | HDR_FLAG2_TERNARY)
+%else
+%define V3_TENSOR_FLAGS HDR_FLAG2_EXT_QUANT
+%endif
+%endif
+
 ; Batched prefill needs the AVX2 INT8 kernels of matmul.asm (FAST_Q8=1, not SSE2=1)
 ; and Qwen3 layers (QWEN35: descriptor-table layers, recurrent DeltaNet: per token)
 %ifdef QWEN35
@@ -161,6 +184,23 @@ global gqa_attn_range
 %macro ALIGN64 1
     add     %1, 63
     and     %1, -64
+%endmacro
+
+%ifdef TERNARY_Q2
+%macro Q2_ROW_BYTES 1
+    shr     %1, Q2_BLOCK_SHIFT
+    imul    %1, Q2_BLOCK_BYTES
+%endmacro
+%endif
+
+; Projection takes the tp_matmul_q8_0 arguments and the sign segment for its input.
+%macro PROJECT 1
+%ifdef TERNARY_Q2
+    mov     r9, [rbx + %1]
+    call    v3_project
+%else
+    call    tp_matmul_q8_0
+%endif
 %endmacro
 
 %ifdef QWEN35
@@ -504,7 +544,11 @@ model_init:
     imul    rax, rcx
     mov     [rbx + CTX_VAL_DIM], rax            ; Hv * Dv
     mov     edx, [r15 + HDR_N_LIN_K_HEADS]
-    imul    edx, [r15 + HDR_LIN_K_DIM]          ; Hk * Dk
+%ifdef TERNARY_Q2
+    mov     [rbx + CTX_LIN_K_HEADS], rdx
+%endif
+    mov     ecx, [r15 + HDR_LIN_K_DIM]
+    imul    rdx, rcx                           ; Hk * Dk
     lea     rdx, [rax + rdx*2]
     mov     [rbx + CTX_CONV_DIM], rdx           ; 2*Hk*Dk + Hv*Dv
     mov     eax, [r15 + HDR_ARGMAX_LIMIT]
@@ -571,6 +615,24 @@ model_init:
 .lmh_set:
     mov     [rbx + CTX_LMHEAD_PTR], rax
 
+%ifdef TERNARY_Q2
+    xor     eax, eax
+    xor     ecx, ecx
+    xor     edx, edx
+    test    dword [rbx + CTX_FLAGS2], HDR_FLAG2_TERNARY
+    jz      .signs_set
+    mov     rax, [r15 + HDR_OFF_SIGNS]
+    add     rax, r15
+    mov     rcx, [rbx + CTX_DIM]
+    add     rcx, rax
+    mov     rdx, [rbx + CTX_Q_DIM]
+    add     rdx, rcx
+.signs_set:
+    mov     [rbx + CTX_SIGNS_DIM], rax
+    mov     [rbx + CTX_SIGNS_Q], rcx
+    mov     [rbx + CTX_SIGNS_HIDDEN], rdx
+%endif
+
 %ifdef QWEN35
     ; Count full-attention / DeltaNet layers (model_check accepted every type and the DeltaNet shape)
     mov     rcx, [rbx + CTX_N_LAYERS]
@@ -597,9 +659,8 @@ model_init:
 
 %endif
     ; Compute single anonymous mmap arena size for all activation buffers + KV cache
-    ; No sum or product below can wrap: model_check bounds dim, hidden_dim, q_dim
-    ; and kv_dim by MODEL_MAX_K (2^14) and n_layers by 255, and vocab_size and
-    ; max_seq are 32-bit, so the largest term (one KV cache) is below 2^56 bytes.
+    ; model_check bounds dim, q_dim and kv_dim by MODEL_MAX_K and n_layers by 255.
+    ; With 32-bit vocab_size and max_seq, the largest term (KV) is below 2^56 bytes.
     ; An arena the machine cannot provide fails in sys_mmap_anon (-4).
     ; First pass: compute exact aligned offsets (stored temporarily as relative offsets!)
     xor     rbp, rbp                    ; running offset = 0
@@ -762,6 +823,18 @@ model_init:
     shl     rax, 2
     ALLOC_BUF CTX_BUF_ONES, rax
 
+%ifdef TERNARY_Q2
+    test    dword [rbx + CTX_FLAGS2], HDR_FLAG2_TERNARY
+    jz      .no_q2_buf
+    mov     rax, [rbx + CTX_HIDDEN_DIM]
+    cmp     rax, [rbx + CTX_Q_DIM]
+    cmovb   rax, [rbx + CTX_Q_DIM]
+    cmp     rax, [rbx + CTX_DIM]
+    cmovb   rax, [rbx + CTX_DIM]
+    shl     rax, 2
+    ALLOC_BUF CTX_BUF_Q2_ROT, rax
+.no_q2_buf:
+%endif
     ALIGN64 rbp
 %endif
     mov     [rbx + CTX_ARENA_SIZE], rbp
@@ -798,6 +871,12 @@ model_init:
     add     rcx, 8
     dec     edx
     jnz     .reloc2_lp
+%ifdef TERNARY_Q2
+    test    dword [rbx + CTX_FLAGS2], HDR_FLAG2_TERNARY
+    jz      .no_q2_reloc
+    add     [rbx + CTX_BUF_Q2_ROT], rax
+.no_q2_reloc:
+%endif
 %endif
 
 %ifdef QWEN35
@@ -956,11 +1035,25 @@ model_check:
     ja      .mc_ret
     mov     edx, [rdi + HDR_FLAGS]
     ; Output projection. Tied: the embedding matrix is the LM head and
-    ; off_lm_head must be 0. Untied: off_lm_head locates a Q8_0 [vocab, dim]
-    ; lm_head with the embedding's row layout, 64-byte aligned and past the
-    ; header; its extent is checked with the other tensors below.
+    ; off_lm_head must be 0. Untied: off_lm_head locates a [vocab, dim]
+    ; matrix with the embedding's row layout, 64-byte aligned past the header.
     mov     rcx, [rdi + HDR_OFF_LM_HEAD]
 %ifdef QWEN35
+%ifdef TERNARY_Q2
+    test    dword [rdi + HDR_FLAGS2], HDR_FLAG2_TERNARY
+    jz      .mc_head_cap
+    lea     rax, [rel me_q2_mode]
+    test    edx, HDR_FLAG_TIED_EMB
+    jnz     .mc_ret
+    test    dword [rdi + HDR_FLAGS2], HDR_FLAG2_EXT_QUANT
+    jnz     .mc_ret
+    jmp     .mc_head_mode
+.mc_head_cap:
+%else
+    lea     rax, [rel me_flags]
+    test    dword [rdi + HDR_FLAGS2], HDR_FLAG2_TERNARY
+    jnz     .mc_ret
+%endif
     test    rcx, rcx
     jz      .mc_head_mode
     lea     rax, [rel me_headflag]
@@ -1032,10 +1125,27 @@ model_check:
     lea     rax, [rel me_maxk]
     cmp     r9, MODEL_MAX_K
     ja      .mc_ret
-    cmp     r10, MODEL_MAX_K
-    ja      .mc_ret
     cmp     rbx, MODEL_MAX_K
     ja      .mc_ret
+%ifdef TERNARY_Q2
+    test    dword [rdi + HDR_FLAGS2], HDR_FLAG2_TERNARY
+    jz      .mc_legacy_k
+    lea     rax, [rel me_q2_shape]
+    cmp     r10, Q2_MAX_HIDDEN
+    ja      .mc_ret
+    cmp     r12, Q2_MAX_LAYERS
+    ja      .mc_ret
+    mov     ecx, r9d
+    or      ecx, r10d
+    or      ecx, ebx
+    test    ecx, Q2_ROT_WIDTH - 1
+    jnz     .mc_ret
+    jmp     .mc_k_ok
+.mc_legacy_k:
+%endif
+    cmp     r10, MODEL_MAX_K
+    ja      .mc_ret
+.mc_k_ok:
     lea     rax, [rel me_vocab]
     mov     edx, [rdi + HDR_VOCAB_SIZE]
     cmp     edx, TOK_THINK_END
@@ -1140,8 +1250,15 @@ model_check:
     lea     rax, [rel me_flags]
     test    dword [rdi + HDR_FLAGS], ~(HDR_FLAG_TIED_EMB | HDR_FLAG_QK_NORM | HDR_FLAG_FP16_SCALES)
     jnz     .mc_ret
-    test    dword [rdi + HDR_FLAGS2], ~(HDR_FLAG2_ATTN_OUT_GATE | HDR_FLAG2_NORMS_1PW_BAKED | HDR_FLAG2_EXT_QUANT)
+    test    dword [rdi + HDR_FLAGS2], ~(HDR_FLAG2_ATTN_OUT_GATE | HDR_FLAG2_NORMS_1PW_BAKED | V3_TENSOR_FLAGS)
     jnz     .mc_ret
+%ifdef TERNARY_Q2
+    test    dword [rdi + HDR_FLAGS2], HDR_FLAG2_TERNARY
+    jz      .mc_emb_stride_ok
+    mov     r8, r9
+    Q2_ROW_BYTES r8
+.mc_emb_stride_ok:
+%endif
     ; rotary dims: 0 (= head_dim) or a multiple of 16 up to head_dim
     lea     rax, [rel me_rot]
     mov     edx, [rdi + HDR_ROT_DIM]
@@ -1171,12 +1288,37 @@ model_check:
     or      edx, [rdi + HDR_CONV_K]
     jz      .mc_lin_ok
     mov     edx, [rdi + HDR_N_LIN_V_HEADS]
+%ifdef TERNARY_Q2
+    test    dword [rdi + HDR_FLAGS2], HDR_FLAG2_TERNARY
+    jnz     .mc_lin_q2
+%endif
     cmp     edx, [rdi + HDR_N_LIN_K_HEADS]
     jne     .mc_ret
     test    edx, edx
     jz      .mc_ret
-    cmp     edx, 32
+    cmp     edx, DN_HEADS_LEGACY_MAX
     ja      .mc_ret
+%ifdef TERNARY_Q2
+    jmp     .mc_lin_dims
+.mc_lin_q2:
+    lea     rax, [rel me_q2_lin]
+    cmp     edx, DN_HEADS_Q2_MAX
+    ja      .mc_ret
+    mov     ecx, [rdi + HDR_N_LIN_K_HEADS]
+    test    ecx, ecx
+    jz      .mc_ret
+    mov     esi, edx
+    shl     rsi, 7
+    cmp     rsi, rbx                    ; Hv * 128 == q_dim (same sign width)
+    jne     .mc_ret
+    mov     eax, edx
+    xor     edx, edx
+    div     ecx
+    lea     rax, [rel me_q2_lin]
+    test    edx, edx
+    jnz     .mc_ret
+.mc_lin_dims:
+%endif
     cmp     dword [rdi + HDR_LIN_K_DIM], 128
     jne     .mc_ret
     cmp     dword [rdi + HDR_LIN_V_DIM], 128
@@ -1255,14 +1397,35 @@ model_check:
     ; every section inside the file: off <= size && len <= size - off
     mov     r15, r14                    ; .mc_in bound = file size
 %ifdef QWEN35
-    ; For extended v3, bytes beyond the declared file size are not tensor data.
-    test    dword [rdi + HDR_FLAGS2], HDR_FLAG2_EXT_QUANT
+    ; New capabilities use the size declared in the file, not trailing bytes.
+    test    dword [rdi + HDR_FLAGS2], V3_TENSOR_FLAGS
     cmovnz  r15, [rdi + HDR_FILE_SIZE]
+%ifdef TERNARY_Q2
+    test    dword [rdi + HDR_FLAGS2], HDR_FLAG2_TERNARY
+    jz      .mc_signs_ok
+    lea     rax, [rel me_q2_signs]
+    mov     rdx, [rdi + HDR_OFF_SIGNS]
+    lea     rsi, [r9 + r10]
+    add     rsi, rbx
+    call    .mc_aligned_in
+    add     rdx, rdi
+    xor     ecx, ecx
+.mc_sign:
+    cmp     byte [rdx + rcx], 1
+    je      .mc_sign_next
+    cmp     byte [rdx + rcx], -1
+    jne     .mc_ret
+.mc_sign_next:
+    inc     rcx
+    cmp     rcx, rsi
+    jb      .mc_sign
+.mc_signs_ok:
+%endif
     ; Check the layer table and every tensor referenced by it.
     lea     rax, [rel me_ltab]
     imul    rsi, r12, DESC_STRIDE       ; n_layers <= 255
     mov     rdx, [rdi + HDR_OFF_LAYER_TABLE]
-    call    .mc_in
+    call    .mc_section_in
     xor     r12d, r12d                  ; layer index
 .mc_layer:
     cmp     r12d, [rdi + HDR_N_LAYERS]
@@ -1301,6 +1464,17 @@ model_check:
     mov     edx, 5
     call    .mc_matrix
     mov     edx, [r14 + DESC_TYPE]
+%ifdef TERNARY_Q2
+    test    dword [rdi + HDR_FLAGS2], HDR_FLAG2_TERNARY
+    jz      .mc_type
+    lea     rax, [rel me_q2_mask]
+    xor     ecx, ecx
+    bt      qword [rdi + HDR_LAYER_TYPE_MASK], r12
+    setc    cl
+    cmp     edx, ecx
+    jne     .mc_ret
+.mc_type:
+%endif
     cmp     edx, LAYER_TYPE_FULL_ATTN
     je      .mc_full
     lea     rax, [rel me_ltype]
@@ -1311,7 +1485,9 @@ model_check:
     mov     esi, [rdi + HDR_N_LIN_V_HEADS]
     test    esi, esi
     jz      .mc_ret
-    shl     rsi, 9                      ; [qkv | z]: 2*Hk*Dk + 2*Hv*Dv = 512*Hv rows
+    mov     eax, [rdi + HDR_N_LIN_K_HEADS]
+    add     rsi, rax
+    shl     rsi, 8                      ; [qkv | z]: 2*Hk*128 + 2*Hv*128 rows
     mov     ecx, r9d
     mov     edx, 2
     call    .mc_matrix
@@ -1320,7 +1496,10 @@ model_check:
     shl     ecx, 7
     mov     edx, 3
     call    .mc_matrix
-    imul    esi, [rdi + HDR_N_LIN_V_HEADS], 4 * 384 * 4   ; conv_w f32 [4][2*Hk*Dk + Hv*Dv]
+    mov     esi, [rdi + HDR_N_LIN_K_HEADS]
+    mov     eax, [rdi + HDR_N_LIN_V_HEADS]
+    lea     rsi, [rax + rsi*2]
+    shl     rsi, 11                     ; conv_w f32[4][(2*Hk + Hv)*128]
     mov     rdx, [r14 + DESC_OFFS + 6*8]
     call    .mc_layer_in
     mov     esi, [rdi + HDR_N_LIN_V_HEADS]
@@ -1378,7 +1557,7 @@ model_check:
     mov     esi, [rdi + HDR_VOCAB_SIZE]
     imul    rsi, r8                     ; vocab * row_stride(dim) < 2^32 * 2^15
     mov     rdx, [rdi + HDR_OFF_EMBED]
-    call    .mc_in
+    call    .mc_section_in
     mov     rdx, [rdi + HDR_OFF_LM_HEAD]   ; untied lm_head: same size as embed
     test    rdx, rdx                    ; (rsi unchanged by .mc_in)
     jz      .mc_no_lmh
@@ -1386,7 +1565,7 @@ model_check:
 .mc_no_lmh:
     lea     rsi, [r9 * 4]
     mov     rdx, [rdi + HDR_OFF_FINAL_NORM]
-    call    .mc_in
+    call    .mc_section_in
 
     ; Tokenizer section: its fixed header first, then the four tables the
     ; header points to (offsets relative to the section start), bounded by
@@ -1394,7 +1573,7 @@ model_check:
     lea     rax, [rel me_tokhdr]
     mov     esi, TOK_HEADER_BYTES
     mov     rdx, [rdi + HDR_OFF_TOKENIZER]
-    call    .mc_in
+    call    .mc_section_in
     mov     r15, rcx                    ; .mc_in bound = size - off_tokenizer
     lea     r12, [rdi + rdx]            ; tok_base
     lea     rax, [rel me_tok]
@@ -1440,6 +1619,13 @@ model_check:
 ; rsi = M, ecx = K, edx = descriptor slot (2..5). All dimensions are
 ; bounded above, and K is a multiple of 32. Check the actual row format.
 .mc_matrix:
+%ifdef TERNARY_Q2
+    test    dword [rdi + HDR_FLAGS2], HDR_FLAG2_TERNARY
+    jz      .mc_matrix_legacy
+    Q2_ROW_BYTES rcx
+    jmp     .mc_matrix_extent
+.mc_matrix_legacy:
+%endif
     lea     eax, [rdx*2 - 3]           ; high bit of the slot's quant code
     bt      dword [r14 + DESC_QUANT], eax
     jnc     .mc_matrix_q8
@@ -1459,12 +1645,14 @@ model_check:
     shr     eax, 3
 .mc_matrix_range:
     add     ecx, eax                   ; Q4: K/2 + K/16; Q8: K + K/(8 or 16)
+.mc_matrix_extent:
     imul    rsi, rcx
     mov     rdx, [r14 + DESC_OFFS + rdx*8]
 .mc_layer_in:
     lea     rax, [rel me_lrange]
-    test    dword [rdi + HDR_FLAGS2], HDR_FLAG2_EXT_QUANT
+    test    dword [rdi + HDR_FLAGS2], V3_TENSOR_FLAGS
     jz      .mc_in
+.mc_aligned_in:
     test    edx, 63
     jnz     .mc_out
     cmp     rdx, ASMBIN_V3_HEADER_BYTES
@@ -1492,6 +1680,11 @@ model_check:
 ; rcx = bound - offset if offset <= bound and length <= bound - offset;
 ; otherwise drops its return address and leaves model_check through .mc_ret
 ; with rax unchanged.
+.mc_section_in:
+%ifdef TERNARY_Q2
+    test    dword [rdi + HDR_FLAGS2], HDR_FLAG2_TERNARY
+    jnz     .mc_aligned_in
+%endif
 .mc_in:
     cmp     rdx, r15
     ja      .mc_out
@@ -1673,6 +1866,10 @@ kv_reserve:
     cmp     qword [rdx], 0
     jne     .mapped
     mov     rdi, [rbx + CTX_KV_V_OFF]
+%ifdef TERNARY_Q2
+    test    rdi, rdi
+    jz      .mapped                    ; no full-attention layers, no KV mapping
+%endif
     shl     rdi, 1                       ; K and V of the whole context
     call    sys_mmap_anon
     test    rax, rax
@@ -1757,6 +1954,30 @@ kv_trim:
     pop     rbp
     pop     rbx
     ret
+%endif
+
+%ifdef TERNARY_Q2
+; r9 = signs for this input, or NULL for legacy v3. rbx = g_ctx.
+v3_project:
+    test    r9, r9
+    jz      tp_matmul_q8_0
+    mov     r10, [rbx + CTX_BUF_Q2_ROT]
+    push    rdi
+    push    rdx
+    push    rcx
+    push    r8
+    push    r10
+    mov     rdi, r10
+    mov     rdx, r9
+    mov     rcx, r8
+    xor     r8d, r8d
+    call    ternary_fwht_f32
+    pop     rsi
+    pop     r8
+    pop     rcx
+    pop     rdx
+    pop     rdi
+    jmp     matmul_q2_0_f32
 %endif
 
 ; ----------------------------------------------------------------------------
@@ -1845,9 +2066,12 @@ transformer_forward:
     div     qword [rbx + CTX_N_KV_HEADS]
     mov     [rsp + 116], eax
 
-    ; 1. Embedding lookup: dequantize row token_id of embed_tokens into buf_x
-    ;    emb_row_stride = (dim >> q4_embed) + (dim >> scale_shift)  (Q4 only when !QWEN35)
+    ; 1. Embedding lookup: dequantize row token_id of embed_tokens into buf_x.
     mov     rax, [rbx + CTX_DIM]
+%ifdef TERNARY_Q2
+    test    dword [rbx + CTX_FLAGS2], HDR_FLAG2_TERNARY
+    jnz     .emb_q2
+%endif
     mov     ecx, [rbx + CTX_SCALE_SHIFT]
     mov     rdx, rax
     shr     rdx, cl
@@ -1873,6 +2097,22 @@ transformer_forward:
 %endif
 %endif
     call    dequant_row_q8_0
+%ifdef TERNARY_Q2
+    jmp     .emb_done
+.emb_q2:
+    mov     rdx, rax
+    Q2_ROW_BYTES rax
+    imul    rdi, rax
+    add     rdi, [rbx + CTX_EMB_PTR]
+    mov     rsi, [rbx + CTX_BUF_Q2_ROT]
+    call    q2_0_unpack_f32
+    mov     rdi, [rbx + CTX_BUF_X]
+    mov     rsi, [rbx + CTX_BUF_Q2_ROT]
+    mov     rdx, [rbx + CTX_SIGNS_DIM]
+    mov     rcx, [rbx + CTX_DIM]
+    mov     r8d, 1                     ; inverse: H, then signs
+    call    ternary_fwht_f32
+%endif
 .emb_done:
 %ifdef QWEN35
     TAP_CALL -1
@@ -1975,7 +2215,7 @@ transformer_forward:
     add     rcx, [rbx + CTX_KV_DIM]     ; M = q_dim + 2*kv_dim (4096)
 %endif
     mov     r8,  [rbx + CTX_DIM]        ; K = dim (1024)
-    call    tp_matmul_q8_0
+    PROJECT CTX_SIGNS_DIM
 
     ; --- 3c. Qwen3 QK-Norm (RMSNorm per head over head_dim, in-place) ---
     mov     r12, [rbx + CTX_BUF_Q]
@@ -2277,7 +2517,7 @@ transformer_forward:
     mov     rdx, [rbx + CTX_BUF_XB]
     mov     rcx, [rbx + CTX_DIM]
     mov     r8,  [rbx + CTX_Q_DIM]
-    call    tp_matmul_q8_0
+    PROJECT CTX_SIGNS_Q
 
 %ifdef QWEN35
 .attn_residual:
@@ -2312,7 +2552,7 @@ transformer_forward:
     mov     rcx, [rbx + CTX_HIDDEN_DIM]
     add     rcx, rcx                    ; M = 2 * hidden_dim (6144)
     mov     r8,  [rbx + CTX_DIM]        ; K = dim (1024)
-    call    tp_matmul_q8_0
+    PROJECT CTX_SIGNS_DIM
 
     ; SwiGLU: buf_gate = silu(buf_gate) * buf_up
     mov     rdi, [rbx + CTX_BUF_GATE]
@@ -2332,7 +2572,7 @@ transformer_forward:
     mov     rdx, [rbx + CTX_BUF_XB]
     mov     rcx, [rbx + CTX_DIM]
     mov     r8,  [rbx + CTX_HIDDEN_DIM]
-    call    tp_matmul_q8_0
+    PROJECT CTX_SIGNS_HIDDEN
 
     mov     rdi, [rbx + CTX_BUF_X]
     mov     rsi, [rbx + CTX_BUF_XB]
@@ -2359,7 +2599,7 @@ transformer_forward:
 %ifdef QWEN35
     TAP_CALL -2
 %if FAST_Q8 && !AVX1 && !SSE2
-    xor     edi, edi                   ; v3 LM head is always Q8_0
+    xor     edi, edi                   ; legacy v3 LM head is Q8_0
     call    matmul_set_wq4
 %endif
 %else
@@ -2373,7 +2613,7 @@ transformer_forward:
     mov     rdx, [rbx + CTX_BUF_LOGITS]
     mov     rcx, [rbx + CTX_VOCAB_SIZE]
     mov     r8,  [rbx + CTX_DIM]
-    call    tp_matmul_q8_0
+    PROJECT CTX_SIGNS_DIM
 
 .done:
 %ifdef QWEN35
@@ -3011,6 +3251,17 @@ l2norm128:
     pop     rbx
     ret
 
+%macro DN_NORMALIZE_QK 1
+    mov     rdi, r14
+    call    l2norm128
+    mov     rdi, r14
+    mov     esi, 128
+    vmovss  xmm0, %1
+    call    scale_f32_avx2
+    mov     rdi, r15
+    call    l2norm128
+%endmacro
+
 ; ----------------------------------------------------------------------------
 ; void deltanet_layer(const u64 *slots /*rdi: 12 absolute slot pointers*/, u64 lin_ord /*rsi*/, u32 quant /*edx*/)
 ; Gated DeltaNet mixer, BSP only. In: BUF_XB = normed input. Out: BUF_XB = out_proj result
@@ -3046,9 +3297,9 @@ deltanet_layer:
     mov     rcx, [rbx + CTX_CONV_DIM]
     add     rcx, [rbx + CTX_VAL_DIM]
     mov     r8,  [rbx + CTX_DIM]
-    call    tp_matmul_q8_0
+    PROJECT CTX_SIGNS_DIM
 
-    ; a[h] = W_a[h] . xb, b[h] = W_b[h] . xb  (fp32 weights, fp32 dots) -> MISC[0..], MISC[128..]
+    ; a[h] = W_a[h] . xb, b[h] = W_b[h] . xb (fp32, unrotated xb).
     mov     r14, [rbp + 8*11]           ; W_a row ptr
     mov     r15, [rbp + 8*10]           ; W_b row ptr
     mov     rax, [rbx + CTX_DIM]
@@ -3069,14 +3320,14 @@ deltanet_layer:
     mov     rdx, [rbx + CTX_DIM]
     call    dot_f32_avx2
     mov     rax, [rbx + CTX_BUF_MISC]
-    vmovss  [rax + 128 + r12*4], xmm0
+    vmovss  [rax + DN_AB_STRIDE + r12*4], xmm0
     add     r14, [rsp + 48]
     add     r15, [rsp + 48]
     inc     r12
     jmp     .ab_lp
 .ab_done:
 
-    ; causal depthwise conv (k=4) over the 6144 qkv channels, then SiLU
+    ; causal depthwise conv (k=4) over 2*Hk*128 + Hv*128 channels, then SiLU
     mov     rsi, [rbx + CTX_CONV_DIM]
     imul    rsi, r13
     imul    rsi, 12                     ; lin_ord * conv_dim * 3 rows * 4 B
@@ -3089,6 +3340,23 @@ deltanet_layer:
     mov     rsi, [rbx + CTX_BUF_ONES]
     mov     rdx, [rbx + CTX_CONV_DIM]
     call    silu_mul_avx2
+
+%ifdef TERNARY_Q2
+    test    dword [rbx + CTX_FLAGS2], HDR_FLAG2_TERNARY
+    jz      .shared_qk_done
+    mov     r12, [rbx + CTX_LIN_K_HEADS]
+    mov     r14, [rbx + CTX_BUF_Q]
+    mov     r15, r12
+    shl     r15, 9
+    add     r15, r14
+.shared_qk:
+    DN_NORMALIZE_QK [rsp + 40]
+    add     r14, 512
+    add     r15, 512
+    dec     r12
+    jnz     .shared_qk
+.shared_qk_done:
+%endif
 
     ; heads are independent: l2norm, g/beta, recurrence, gated rmsnorm -> BUF_ATT_OUT (SMP job kind K=1)
     lea     rax, [rel g_dn_job]
@@ -3117,13 +3385,44 @@ deltanet_layer:
     mov     rdx, [rbx + CTX_VAL_DIM]
     call    silu_mul_avx2               ; z = silu(z) * on
 
+%ifdef TERNARY_Q2
+    test    dword [rbx + CTX_FLAGS2], HDR_FLAG2_TERNARY
+    jz      .ssm_grouped
+    mov     r8, [rbx + CTX_LIN_K_HEADS]
+    cmp     r8, [rbx + CTX_LIN_HEADS]
+    je      .ssm_grouped
+    ; ssm_out was folded with value heads grouped by key. Copy the gated tiled
+    ; heads in (key, tile) order into the now unused attention output buffer.
+    shl     r8, 9                      ; bytes per tile (Hk heads)
+    mov     r9, [rbx + CTX_VAL_DIM]
+    lea     r9, [r14 + r9*4]           ; end of source
+    lea     r10, [r14 + r8]            ; end of first tile
+    mov     r11, r14
+    mov     rdi, [rbx + CTX_BUF_ATT_OUT]
+    cld
+.ssm_key:
+    mov     rdx, r11
+.ssm_tile:
+    mov     rsi, rdx
+    mov     ecx, 512 / 8
+    rep movsq
+    add     rdx, r8
+    cmp     rdx, r9
+    jb      .ssm_tile
+    add     r11, 512
+    cmp     r11, r10
+    jb      .ssm_key
+    mov     r14, [rbx + CTX_BUF_ATT_OUT]
+.ssm_grouped:
+%endif
+
     SET_V3_WQ4 3, [rsp + 44]
     mov     rdi, [rbp + 8*3]            ; out_proj
     mov     rsi, r14
     mov     rdx, [rbx + CTX_BUF_XB]
     mov     rcx, [rbx + CTX_DIM]
     mov     r8,  [rbx + CTX_VAL_DIM]
-    call    tp_matmul_q8_0
+    PROJECT CTX_SIGNS_Q
 
     add     rsp, 56
     pop     r15
@@ -3157,20 +3456,30 @@ deltanet_heads_range:
 .hd_lp:
     cmp     r12, [rsp + 8]
     jae     .hd_done
+%ifdef TERNARY_Q2
+    test    dword [rbx + CTX_FLAGS2], HDR_FLAG2_TERNARY
+    jz      .hd_equal
+    ; llama.cpp repeats the normalized Q/K heads in tiles of Hk.
+    mov     r15, [rbx + CTX_LIN_K_HEADS]
+    mov     rax, r12
+    xor     edx, edx
+    div     r15
+    shl     rdx, 9
+    mov     r14, [rbx + CTX_BUF_Q]
+    add     r14, rdx                   ; q[h % Hk]
+    shl     r15, 9
+    add     r15, r14                   ; k[h % Hk]
+    jmp     .hd_normed
+.hd_equal:
+%endif
     mov     r14, r12
     shl     r14, 9                      ; h * 128 * 4
     add     r14, [rbx + CTX_BUF_Q]      ; q_h
     mov     r15, [rbx + CTX_VAL_DIM]    ; key_dim == value_dim
     shl     r15, 2
     add     r15, r14                    ; k_h
-    mov     rdi, r14
-    call    l2norm128
-    mov     rdi, r14
-    mov     esi, 128
-    vmovss  xmm0, [rbp + 32]
-    call    scale_f32_avx2
-    mov     rdi, r15
-    call    l2norm128
+    DN_NORMALIZE_QK [rbp + 32]
+.hd_normed:
 
     ; sp = a + dt_bias ; softplus = sp > 20 ? sp : log(1 + exp(sp))  (f64)
     mov     rax, [rbx + CTX_BUF_MISC]
@@ -3194,7 +3503,7 @@ deltanet_heads_range:
     vcvtsd2ss xmm0, xmm0, xmm0
     vmovss  [rsp + 0], xmm0             ; dec = exp(g)
     mov     rax, [rbx + CTX_BUF_MISC]
-    vmovss  xmm0, [rax + 128 + r12*4]
+    vmovss  xmm0, [rax + DN_AB_STRIDE + r12*4]
     vcvtss2sd xmm0, xmm0, xmm0
     vxorpd  xmm0, xmm0, [rel d_signmask]
     call    exp_f64                     ; exp(-b)
@@ -3211,9 +3520,12 @@ deltanet_heads_range:
     add     rdi, [rbx + CTX_BUF_DN_STATE]
     mov     rsi, r14                    ; q
     mov     rdx, r15                    ; k
-    mov     rcx, [rbx + CTX_VAL_DIM]
-    shl     rcx, 2
-    add     rcx, r15                    ; v_h
+    mov     rcx, [rbx + CTX_CONV_DIM]
+    sub     rcx, [rbx + CTX_VAL_DIM]    ; 2*Hk*128
+    mov     rax, r12
+    shl     rax, 9
+    lea     rcx, [rax + rcx*4]
+    add     rcx, [rbx + CTX_BUF_Q]     ; v[h]
     mov     r8, r12
     shl     r8, 9
     add     r8, [rbx + CTX_BUF_ATT_OUT]
@@ -3664,6 +3976,13 @@ me_short3: db "error: model file is shorter than the 256-byte .asmbin v3 header"
 me_flags:  db "error: model header has unknown bits in flags or flags2", 10, 0
 me_headflag: db "error: v3 lm_head offset requires HDR_FLAG2_EXT_QUANT", 10, 0
 me_dquant: db "error: invalid v3 descriptor quant codes or missing HDR_FLAG2_EXT_QUANT", 10, 0
+%ifdef TERNARY_Q2
+me_q2_mode: db "error: v3 ternary requires an untied head and cannot set EXT_QUANT", 10, 0
+me_q2_shape: db "error: v3 ternary needs widths in multiples of 1024, hidden_dim <= 17408 and at most 64 layers", 10, 0
+me_q2_lin: db "error: v3 ternary DeltaNet needs Hv <= 48, Hv divisible by Hk, Hv*128 == q_dim, Dk = Dv = 128 and conv kernel 4", 10, 0
+me_q2_signs: db "error: invalid v3 ternary sign section (requires aligned int8 +/-1 segments for dim, q_dim, hidden_dim)", 10, 0
+me_q2_mask: db "error: v3 ternary layer descriptor type does not match the 64-bit mask", 10, 0
+%endif
 %if FAST_Q8 && !AVX1 && !SSE2
 me_q4_scales: db "error: v3 Q4_0 slots require fp16 scales", 10, 0
 %else

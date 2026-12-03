@@ -100,6 +100,13 @@ P1_SHARED_OBJS := \
 
 P1_OBJS := $(P1_SHARED_OBJS) $(BUILD)/main.o
 
+P1_QWEN35_BUILD  := $(BUILD)/qwen35
+P1_QWEN35_TARGET := $(BUILD)/asm-llm-qwen35
+TEST_TERNARY     := $(BUILD)/test_ternary
+P1_QWEN35_AFLAGS := $(AFLAGS) -DQWEN35=1 -DTERNARY_Q2=1
+P1_QWEN35_OBJS   := $(patsubst $(BUILD)/%,$(P1_QWEN35_BUILD)/%,$(P1_OBJS)) \
+	$(P1_QWEN35_BUILD)/ternary.o
+
 TEST_OBJS := \
 	$(BUILD)/syscalls.o \
 	$(BUILD)/math.o \
@@ -154,12 +161,14 @@ TRAIN_OBJS := \
 	$(TRAIN_BUILD)/tui.o \
 	$(TRAIN_BUILD)/main.o
 
-.PHONY: all inference test-math test-q4 check os os-qwen35 os-check os-iso os-iso-dual os-run isa-check train train-check check-all export-check qwen3-8b-check pretok-check clean
+.PHONY: all inference inference-qwen35 test-math test-q4 check os os-qwen35 os-check os-iso os-iso-dual os-run isa-check train train-check check-all export-check qwen3-8b-check pretok-check clean
 
 all: inference $(TEST) os train
 
 # --- Phase 1 Targets ---
 inference: $(TARGET)
+
+inference-qwen35: $(P1_QWEN35_TARGET)
 
 test-math: $(TEST)
 
@@ -185,6 +194,30 @@ $(BUILD)/test_math.o: $(P1_DIR)/test_math.asm $(SHARED_DIR)/constants.inc $(FAST
 
 $(TARGET): $(P1_OBJS)
 	$(LD) $(LDFLAGS) $(P1_OBJS) -o $@
+
+$(P1_QWEN35_BUILD):
+	mkdir -p $@
+
+.PHONY: p1-qwen35-isa
+p1-qwen35-isa:
+	@test "$(AVX1)" != 1 -a "$(SSE2)" != 1 || { echo "inference-qwen35 needs AVX2+FMA+F16C" >&2; exit 2; }
+
+$(P1_QWEN35_BUILD)/%.o: $(SHARED_DIR)/%.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | p1-qwen35-isa $(P1_QWEN35_BUILD)
+	$(NASM) $(P1_QWEN35_AFLAGS) $< -o $@
+
+$(P1_QWEN35_BUILD)/main.o: $(P1_DIR)/main.asm $(SHARED_DIR)/constants.inc $(SHARED_DIR)/isa.inc $(FAST_Q8_STAMP) | p1-qwen35-isa $(P1_QWEN35_BUILD)
+	$(NASM) $(P1_QWEN35_AFLAGS) $< -o $@
+
+$(P1_QWEN35_BUILD)/pretok.o: $(SHARED_DIR)/unicode.inc
+
+$(P1_QWEN35_TARGET): $(P1_QWEN35_OBJS) | p1-qwen35-isa
+	$(LD) $(LDFLAGS) $(P1_QWEN35_OBJS) -o $@
+
+$(P1_QWEN35_BUILD)/ternary_kernel_harness.o: tests/ternary_kernel_harness.asm | $(P1_QWEN35_BUILD)
+	$(NASM) -f elf64 $< -o $@
+
+$(TEST_TERNARY): $(P1_QWEN35_BUILD)/ternary_kernel_harness.o $(P1_QWEN35_BUILD)/ternary.o | p1-qwen35-isa
+	$(LD) $(LDFLAGS) $^ -o $@
 
 $(TEST): $(TEST_OBJS)
 	$(LD) $(LDFLAGS) $(TEST_OBJS) -o $@
