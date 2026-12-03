@@ -156,9 +156,10 @@ _start:
         jz      %%next
         inc     rbx
         cmp     rbx, r12
-        jae     .usage
+        jae     .err_float
         mov     rdi, [r13 + rbx*8]
         call    parse_f32_sci
+        jc      .err_float
         vmovss  %2, xmm0
         jmp     .arg_next
     %%next:
@@ -783,6 +784,20 @@ _start:
     lea     rsi, [rel msg_err_dump_path]
     call    write_cstr
     mov     edi, 8
+    call    sys_exit_group
+
+.err_float:
+    mov     edi, 2
+    lea     rsi, [rel msg_err_float]
+    call    write_cstr
+    mov     edi, 2
+    mov     rsi, r14
+    call    write_cstr
+    mov     edi, 2
+    lea     rsi, [rel msg_nl]
+    mov     edx, 1
+    call    sys_write_all
+    mov     edi, 9
     call    sys_exit_group
 
 ; ============================================================================
@@ -1710,15 +1725,17 @@ join_path:
     jnz     .cp_f
     ret
 
-; float parse_f32_sci(const char *s) -> xmm0
-; Supports optional '-', integer, optional '.frac', optional 'e'/'E'[+-]exp.
+; parse_f32_sci(const char *s) -> xmm0, CF=1 on error
 parse_f32_sci:
     vxorpd  xmm0, xmm0, xmm0
     vmovsd  xmm1, [rel md_ten]
-    xor     ecx, ecx                    ; neg flag
+    xor     edx, edx                    ; mantissa digits
     cmp     byte [rdi], '-'
+    sete    cl
+    je      .skip_sign
+    cmp     byte [rdi], '+'
     jne     .int_lp
-    mov     ecx, 1
+.skip_sign:
     inc     rdi
 .int_lp:
     movzx   eax, byte [rdi]
@@ -1728,6 +1745,7 @@ parse_f32_sci:
     vmulsd  xmm0, xmm0, xmm1
     vcvtsi2sd xmm2, xmm2, eax
     vaddsd  xmm0, xmm0, xmm2
+    inc     edx
     inc     rdi
     jmp     .int_lp
 .chk_dot:
@@ -1744,28 +1762,32 @@ parse_f32_sci:
     vmulsd  xmm2, xmm2, xmm3
     vaddsd  xmm0, xmm0, xmm2
     vmulsd  xmm3, xmm3, [rel md_tenth]
+    inc     edx
     inc     rdi
     jmp     .frac_lp
 .chk_exp:
-    movzx   eax, byte [rdi]
+    test    edx, edx
+    jz      .invalid
+    mov     al, [rdi]
+    test    al, al
+    jz      .apply_sign
+    or      al, 0x20
     cmp     al, 'e'
-    je      .do_exp
-    cmp     al, 'E'
-    jne     .apply_sign
-.do_exp:
+    jne     .invalid
     inc     rdi
-    xor     r8d, r8d                    ; exp_neg = 0
     cmp     byte [rdi], '-'
     jne     .chk_plus
-    mov     r8d, 1
-    inc     rdi
-    jmp     .exp_num
+    vmovsd  xmm1, [rel md_tenth]
+    jmp     .skip_exp_sign
 .chk_plus:
     cmp     byte [rdi], '+'
     jne     .exp_num
+.skip_exp_sign:
     inc     rdi
 .exp_num:
+    mov     rsi, rdi
     xor     r9d, r9d
+    mov     edx, 400                    ; beyond the FP64-to-FP32 scaling range
 .exp_lp:
     movzx   eax, byte [rdi]
     sub     eax, '0'
@@ -1773,25 +1795,34 @@ parse_f32_sci:
     ja      .exp_apply
     imul    r9d, r9d, 10
     add     r9d, eax
+    cmp     r9d, edx
+    cmova   r9d, edx
     inc     rdi
     jmp     .exp_lp
 .exp_apply:
+    cmp     rdi, rsi
+    je      .invalid
+    cmp     byte [rdi], 0
+    jne     .invalid
     test    r9d, r9d
     jz      .apply_sign
-    vmovsd  xmm4, [rel md_ten]
-    test    r8d, r8d
-    jz      .exp_mul
-    vmovsd  xmm4, [rel md_tenth]
 .exp_mul:
-    vmulsd  xmm0, xmm0, xmm4
+    vmulsd  xmm0, xmm0, xmm1
     dec     r9d
     jnz     .exp_mul
 .apply_sign:
-    test    ecx, ecx
+    test    cl, cl
     jz      .to_f32
     vxorpd  xmm0, xmm0, [rel md_signbit]
 .to_f32:
     vcvtsd2ss xmm0, xmm0, xmm0
+    vmovd   eax, xmm0
+    add     eax, eax                    ; discard sign
+    cmp     eax, 0xFF000000             ; shifted FP32 infinity
+    cmc
+    ret
+.invalid:
+    stc
     ret
 
 ; void write_f64_4dp(int fd, double val)
@@ -1951,6 +1982,7 @@ msg_err_save:      db "error: failed to save checkpoint", 10, 0
 msg_err_oom:       db "error: mmap arena allocation failed", 10, 0
 msg_err_shape:     db "error: --dim, --hidden and head_dim must be multiples of 16, and --heads must divide --dim", 10, 0
 msg_err_dump_path: db "error: --dump-debug path is longer than 493 bytes", 10, 0
+msg_err_float:     db "error: expected a finite decimal or scientific number for ", 0
 
 msg_usage:
     db "asm-gpt-train (100% pure x86-64 AVX2/FMA Mini-GPT trainer & sampler, zero libc)", 10
