@@ -134,6 +134,16 @@ class GGUFReader:
         return value
 
 
+def uniform_head_count(gguf, key, layers, default=None):
+    counts = gguf.metadata.get(key)
+    if not isinstance(counts, list):
+        return gguf.field(key, int, default)
+    if (not counts or len(counts) != layers
+            or any(type(count) is not int or count != counts[0] for count in counts)):
+        raise ExportError(f"{key}: expected {layers} identical integer head counts")
+    return counts[0]
+
+
 def qwen3_config(gguf, max_seq_len):
     field = gguf.field
     arch = field("general.architecture", str)
@@ -154,8 +164,8 @@ def qwen3_config(gguf, max_seq_len):
     dim = field("qwen3.embedding_length", int)
     hidden = field("qwen3.feed_forward_length", int)
     layers = field("qwen3.block_count", int)
-    heads = field("qwen3.attention.head_count", int)
-    kv_heads = field("qwen3.attention.head_count_kv", int, heads)
+    heads = uniform_head_count(gguf, "qwen3.attention.head_count", layers)
+    kv_heads = uniform_head_count(gguf, "qwen3.attention.head_count_kv", layers, heads)
     if min(dim, hidden, heads, kv_heads) <= 0 or not 1 <= layers <= MAX_LAYERS:
         raise ExportError("invalid Qwen3 dimensions or layer count")
     hd = field("qwen3.attention.key_length", int, dim // heads)
@@ -171,7 +181,7 @@ def qwen3_config(gguf, max_seq_len):
     if not 0 < seq <= min(context, 0xFFFFFFFF):
         raise ExportError(f"--max-seq-len must be positive and at most the GGUF context length ({context})")
     eps = field("qwen3.attention.layer_norm_rms_epsilon", float)
-    theta = field("qwen3.rope.freq_base", float)
+    theta = field("qwen3.rope.freq_base", float, 10_000.0)
     if not all(math.isfinite(v) and v > 0 for v in (eps, theta)):
         raise ExportError("RMSNorm epsilon and RoPE base must be finite and positive")
 
@@ -190,6 +200,12 @@ def qwen3_tokenizer(gguf):
             or gguf.field(prefix + "add_eos_token", bool, False)
             or gguf.field(prefix + "eos_token_id", int) not in EOS_IDS):
         raise ExportError("expected stock Qwen3 (gpt2/qwen2) BPE and EOS IDs without automatic BOS/EOS")
+    for suffix in ("eot_token_id", "eom_token_id"):
+        key = prefix + suffix
+        if key in gguf.metadata:
+            tid = gguf.field(key, int)
+            if tid not in EOS_IDS:
+                raise ExportError(f"{key}: unsupported stop token ID {tid}; expected one of {EOS_IDS}")
 
     pieces = gguf.field(prefix + "tokens", list)
     types = gguf.field(prefix + "token_type", list)
@@ -243,8 +259,11 @@ def split_q8_rows(data, rows, cols):
     """[FP16 scale, 32 int8] blocks -> [all int8][all FP16 scales] per row."""
     blocks = cols // 32
     src = np.frombuffer(data, dtype=np.uint8).reshape(rows, blocks, 34)
+    codes = src[:, :, 2:]
+    if np.any(codes == 0x80):
+        raise ExportError("Q8_0 weight code -128 is unsupported by the engine")
     dst = np.empty((rows, blocks * 34), dtype=np.uint8)
-    dst[:, :cols].reshape(rows, blocks, 32)[:] = src[:, :, 2:]
+    dst[:, :cols].reshape(rows, blocks, 32)[:] = codes
     dst[:, cols:].reshape(rows, blocks, 2)[:] = src[:, :, :2]
     return dst.tobytes()
 
