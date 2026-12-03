@@ -194,9 +194,9 @@ Reported in #66 on a Xeon Gold 5418Y (single-DIMM, memory-bandwidth bound): huge
 
 ---
 
-## `.asmbin` Binary Format (v2 FP16 Scales, v1 FP32 Scales, and v4 Q4)
+## `.asmbin` Binary Format (v1/v2 Q8, v4 Q4 or Q1)
 
-Designed for zero-copy `mmap()` with **64-byte alignment** for every section, matrix, and row:
+Designed for zero-copy `mmap()` with **64-byte alignment** for sections and tensor starts. Rows are packed without padding:
 
 - **Header (128 bytes):** magic `"ASML"`, version `2` (FP16 scales, `HDR_FLAG_FP16_SCALES = 4`), `1` (legacy FP32 scales), or `4` (v2 plus Q4_0 / Q4_K tensors: `HDR_FLAG_Q4_LAYERS = 8`, `HDR_FLAG_Q4_EMBED = 16`, `HDR_FLAG_Q4K = 32`, `HDR_OFF_LM_HEAD` at offset 112 (untied Q8_0 lm_head, 0 = tied), and a per-projection Q4 mask at offset 120; bytes 124..127 reserved). Version `3` is reserved for Qwen3.5 hybrid and is rejected. Model dimensions (`dim=1024`, `hidden_dim=3072`, `n_layers=28`, `n_heads=16`, `n_kv_heads=8`, `head_dim=128`, `vocab_size=151936`, `rms_norm_eps=1e-6`, `rope_theta=1e6`, EOS tokens `151645`/`151643`), hash table mask, flags, and 64-byte aligned section offsets.
 - **Tokenizer section (~9.5 MiB):** `byte_to_tok[256]`, `tok_offsets[vocab_size+1]`, raw UTF-8 `tok_bytes` pool (`976,309` B), and a pre-built `524,288`-slot open-addressing merge table (`151,387` merges, load factor `0.289`, avg probe `1.20`).
@@ -205,6 +205,9 @@ Designed for zero-copy `mmap()` with **64-byte alignment** for every section, ma
 - **Per-row split Q8_0:** each row of `K` weights stores `[K int8 in -127..127][K/32 scales]`. For `K in {1024, 2048, 3072}`, row strides are `{1088, 2176, 3264}` B in v2 (`--scale-dtype fp16`) and `{1152, 2304, 3456}` B in v1 (`--scale-dtype fp32`), all exact multiples of 64 bytes.
 - **Total size:** `643,469,504` bytes (`613.66 MiB`) in v2 (`680,718,528` B / `649.18 MiB` in v1) vs `1.40 GiB` BF16 safetensors. A full Q4_0 or Q4_K 0.6B file is `423,268,544` bytes (`404 MiB` as printed on the OS banner).
 - **v4 Q4 row layout:** each Q4 projection row is `K/2 + K/16` bytes (packed nibbles plus fp16 scales). Q4_K uses the same stride with 256-weight super-blocks (`d`, `dmin`, 6-bit scales). The tied embedding / LM head stays Q8_0 unless `--embed-quant q4_0` (refused on an untied model; an untied lm_head is always Q8_0). This kernel still runs v1/v2 Q8_0 unchanged, and rejects v3 (reserved for Qwen3.5) and pre-v4 Q4 files that used version 3 with the mask at offset 112.
+- **v4 Q1 row layout:** Set `HDR_FLAG_Q1 = 64` and the FP16 scale flag. The three Q4 flag bits and `HDR_Q4_MASK` must be zero. Every matrix (embedding, seven projections, and untied LM head if present) uses native GGML Q1_0 blocks: a little-endian FP16 scale `d` followed by 16 sign bytes. Bit `j`, LSB first, selects `+d` when set and `-d` when clear. The row is `(K / 128) * 18` bytes and `K` must be a multiple of 128. Layer starts and `layer_stride` must be 64-byte aligned. Tensor order, FP32 norms, and tokenizer layout are unchanged.
+
+Q1_0 loads in the default Phase 1 Linux AVX2 build (`FAST_Q8=1`). It uses the existing unscaled RoPE and prefills one token at a time. Real Bonsai-1.7B and 8B results require the separate importer and a reference run with RoPE scaling disabled; YaRN is unsupported.
 
 ---
 
@@ -215,6 +218,11 @@ Designed for zero-copy `mmap()` with **64-byte alignment** for every section, ma
 ```bash
 python3 scripts/test_math.py build/test_math
 ```
+
+`python3 scripts/test_q1.py --bin build/asm-llm` builds small tied and untied
+fixtures and compares every prompt position and the greedy decode with the
+same weights in Q8_0. It also reports both model file sizes and checks
+malformed Q1 headers. Use `--threads all` to exercise all 64 thread counts.
 
 | Kernel | Metric | Measured Error | Target |
 |---|---|---:|---:|
