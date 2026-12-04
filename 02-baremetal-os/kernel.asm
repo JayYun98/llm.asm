@@ -2120,10 +2120,31 @@ print_boot_banner:
     mov     dil, VGA_ATTR_WHITE
     call    vga_set_color
     call    print_model_name
+    lea     rsi, [rel ban_q8]
+%ifdef QWEN35
+    ; model_init validated the descriptor table and the four projection codes.
+    ; OR detects any Q4 slot; AND detects Q4 in every slot of every layer.
+    lea     rax, [rel g_ctx]
+    mov     rdx, [rax + CTX_LAYER_TABLE]
+    mov     ecx, [rax + CTX_N_LAYERS]
+    xor     edi, edi
+    mov     eax, DESC_QUANT_Q4_MASK
+.quant_scan:
+    mov     r8d, [rdx + DESC_QUANT]
+    or      edi, r8d
+    and     eax, r8d
+    add     rdx, DESC_STRIDE
+    dec     ecx
+    jnz     .quant_scan
+    test    edi, edi
+    jz      .quant_str
+    lea     rsi, [rel ban_q4]
+    cmp     eax, DESC_QUANT_Q4_MASK
+    je      .quant_str
+    lea     rsi, [rel ban_q4_mix]
+%else
     ; weight type: Q8_0 (v1/v2); v4: Q4_0 / Q4_K (all projections Q4, embedding
     ; Q8), -mix (some projections Q8), -all (embedding / LM head Q4_0 too)
-    lea     rsi, [rel ban_q8]
-%ifndef QWEN35
     lea     rax, [rel g_ctx]
     mov     ecx, [rax + CTX_Q4_LAYERS]
     test    ecx, ecx
@@ -2143,8 +2164,8 @@ print_boot_banner:
     cmp     dword [rax + CTX_Q4_TYPE], 2
     jne     .quant_str
     lea     rsi, [rel ban_q4k_all]
-.quant_str:
 %endif
+.quant_str:
     mov     edi, 1
     call    write_cstr
     mov     rax, [rel g_mod_size]
@@ -2716,10 +2737,10 @@ ban_boot_lbl:   db " MiB | Boot: ", 0
 ban_model:      db "  Model : ", 0
 ban_qwen3:      db "Qwen3-", 0
 ban_q8:         db " Q8_0 (", 0
-%ifndef QWEN35
-; ban_q4k / ban_q4k_mix must sit at the same distance as ban_q4 / ban_q4_mix
 ban_q4:         db " Q4_0 (", 0
 ban_q4_mix:     db " Q4_0-mix (", 0
+%ifndef QWEN35
+; ban_q4k / ban_q4k_mix must sit at the same distance as ban_q4 / ban_q4_mix
 ban_q4_all:     db " Q4_0-all (", 0
 ban_q4k:        db " Q4_K (", 0
 ban_q4k_mix:    db " Q4_K-mix (", 0

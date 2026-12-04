@@ -27,7 +27,8 @@ import sys
 import time
 
 BANNER_RE = re.compile(
-    rb"Model\s*:\s*(Qwen3-[0-9.]+B) (Q(?:8_0|4_0|4_K)(?:-all|-mix)?) \((\d+) MiB @ (0x[0-9a-fA-F]+), (\d+)L, ctx=(\d+)\)"
+    rb"Model\s*:\s*(Qwen3(?:\.5)?-[0-9.]+B) (Q(?:8_0|4_0|4_K)(?:-all|-mix)?) "
+    rb"\((\d+) MiB @ (0x[0-9a-fA-F]+), (\d+)L, ctx=(\d+)\)"
 )
 CPU_RE = re.compile(rb"CPU\s*:\s*([^\r\n]*)")
 SMP_RE = re.compile(rb"SMP\s*:\s*(\d+)/(\d+)\s+x86-64 cores online")
@@ -234,8 +235,8 @@ def main():
     ap.add_argument("--timeout", type=int, default=0, help="seconds (default: 120 kvm / 3600 tcg)")
     ap.add_argument("--prompt", default="Hello")
     ap.add_argument("--max-tokens", type=int, default=8)
-    ap.add_argument("--expect-model", help="e.g. Qwen3-0.6B (exact banner model name)")
-    ap.add_argument("--expect-quant", help="e.g. Q8_0 or Q4_0 (exact banner weight type)")
+    ap.add_argument("--expect-model", help="e.g. Qwen3-0.6B or Qwen3.5-2B (exact banner model name)")
+    ap.add_argument("--expect-quant", help="e.g. Q8_0, Q4_0 or Q4_0-mix (exact banner weight type)")
     ap.add_argument("--expect-text", help="substring the generated reply must contain")
     ap.add_argument("--sane-reply", action="store_true",
                     help="reply must contain >= 2 words and no control / U+FFFD chars (for lossy quants)")
@@ -284,7 +285,7 @@ def main():
 
     check(seen, f"reached {'prompt' if a.mode == 'banner' else 'end of generation'} within {timeout}s")
     m = BANNER_RE.search(buf)
-    check(m is not None, "banner has `Model : Qwen3-<N>B <Q8_0|Q4_0> (<MiB> MiB @ <addr>, <L>L, ctx=<N>)`")
+    check(m is not None, "banner has `Model : <name> <quant> (<MiB> MiB @ <addr>, <L>L, ctx=<N>)`")
     if m:
         name, quant, mib, _, layers, ctx = m.groups()
         print(f"[test] banner: model={name.decode()} quant={quant.decode()} size={mib.decode()} MiB layers={layers.decode()} ctx={ctx.decode()}")

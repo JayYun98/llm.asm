@@ -89,10 +89,9 @@
 %define HDR_FILE_SIZE       104
 ; Offset 112 (v1/v2/v4): u64 offset of an untied Q8_0 lm_head [vocab, dim], same
 ; row layout as the embedding; 0 when the LM head is tied to embed_tokens
-; (HDR_FLAG_TIED_EMB). Offset 120 is HDR_Q4_MASK (.asmbin v4); v3 is
-; reserved for Qwen3.5.
-%define HDR_OFF_LM_HEAD     112
+; (HDR_FLAG_TIED_EMB). Offset 120 is HDR_Q4_MASK (.asmbin v4).
 %ifndef QWEN35
+%define HDR_OFF_LM_HEAD     112
 %define HDR_Q4_MASK         120         ; v4 u32: bit i = projection i (q,k,v,o,gate,up,down)
                                         ; is Q4_0 / Q4_K; 0 = all seven (if HDR_FLAG_Q4_LAYERS)
                                         ; bytes 124..127 reserved
@@ -112,6 +111,7 @@
 %define HDR_FLAGS2          168         ; u32, see HDR_FLAG2_*
 %define HDR_FLAG2_ATTN_OUT_GATE 1       ; full-attn q_proj also carries a sigmoid output gate
 %define HDR_FLAG2_NORMS_1PW_BAKED 2     ; exporter already stored (1+w) for zero-centered norms
+%define HDR_FLAG2_EXT_QUANT  4          ; descriptor quant codes and v3 lm_head offset are enabled
 ; 172 reserved. Chat-template token ids / sampling limit (all 0 for Qwen3 files -> asm falls back to TOK_* below):
 %define HDR_TOK_ENDOFTEXT   176
 %define HDR_TOK_IM_START    180
@@ -123,13 +123,17 @@
 %define HDR_TOK_NL          204
 %define HDR_TOK_NL2         208
 %define HDR_ARGMAX_LIMIT    212         ; valid token ids are < this (0 -> vocab_size)
-; 216..255 reserved (zero)
+%define HDR_OFF_LM_HEAD     216         ; u64: untied Q8_0 [vocab, dim], 0 when tied
+; 224..255 reserved (zero)
 %endif
 
 %ifdef QWEN35
 ; --- Per-layer descriptor table (HDR_OFF_LAYER_TABLE, n_layers entries) ---
-%define DESC_STRIDE         136         ; u32 type, u32 reserved, 16 x u64 absolute file offsets
+%define DESC_STRIDE         136         ; u32 type, u32 quant, 16 x u64 absolute file offsets
 %define DESC_TYPE           0
+%define DESC_QUANT          4           ; 2 bits per slot (2..5): 0 = Q8_0, 2 = Q4_0
+%define DESC_QUANT_SHIFT(slot) (2*((slot)-2))
+%define DESC_QUANT_Q4_MASK   0xAA        ; only the high bit of each of the four codes is valid
 %define DESC_OFFS           8
 %define LAYER_TYPE_FULL_ATTN 0          ; Qwen3 full attention (only type the kernel runs)
 %define LAYER_TYPE_LINEAR_ATTN 1        ; Qwen3.5 gated DeltaNet
