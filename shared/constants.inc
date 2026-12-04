@@ -112,6 +112,7 @@
 %define HDR_FLAG2_ATTN_OUT_GATE 1       ; full-attn q_proj also carries a sigmoid output gate
 %define HDR_FLAG2_NORMS_1PW_BAKED 2     ; exporter already stored (1+w) for zero-centered norms
 %define HDR_FLAG2_EXT_QUANT  4          ; descriptor quant codes and v3 lm_head offset are enabled
+%define HDR_FLAG2_TERNARY    8          ; folded GGML Q2_0, mutually exclusive with EXT_QUANT
 ; 172 reserved. Chat-template token ids / sampling limit (all 0 for Qwen3 files -> asm falls back to TOK_* below):
 %define HDR_TOK_ENDOFTEXT   176
 %define HDR_TOK_IM_START    180
@@ -123,15 +124,17 @@
 %define HDR_TOK_NL          204
 %define HDR_TOK_NL2         208
 %define HDR_ARGMAX_LIMIT    212         ; valid token ids are < this (0 -> vocab_size)
-%define HDR_OFF_LM_HEAD     216         ; u64: untied Q8_0 [vocab, dim], 0 when tied
-; 224..255 reserved (zero)
+%define HDR_OFF_LM_HEAD     216         ; u64: untied Q8_0 or Q2_0 [vocab, dim], 0 when tied
+%define HDR_OFF_SIGNS       224         ; TERNARY: u64 offset of int8 signs [dim | q_dim | hidden_dim]
+; 232..255 reserved (zero)
 %endif
 
 %ifdef QWEN35
 ; --- Per-layer descriptor table (HDR_OFF_LAYER_TABLE, n_layers entries) ---
 %define DESC_STRIDE         136         ; u32 type, u32 quant, 16 x u64 absolute file offsets
 %define DESC_TYPE           0
-%define DESC_QUANT          4           ; 2 bits per slot (2..5): 0 = Q8_0, 2 = Q4_0
+%define DESC_QUANT          4           ; EXT_QUANT: 2 bits per slot (2..5), 0 = Q8_0, 2 = Q4_0
+                                        ; TERNARY: word is zero, slots 2..5 are GGML Q2_0
 %define DESC_QUANT_SHIFT(slot) (2*((slot)-2))
 %define DESC_QUANT_Q4_MASK   0xAA        ; only the high bit of each of the four codes is valid
 %define DESC_OFFS           8
@@ -150,6 +153,19 @@
 ; type 1 (DeltaNet) slots: 2 W_proj = [qkv|z] rows, 6 conv_w f32[4][C], 7 negExpA f32[H], 8 dt_bias f32[H],
 ; 9 gnorm_w f32[Dv], 10 W_b f32[H][dim], 11 W_a f32[H][dim]   (see scripts/ASMBIN_V3.md)
 %define N_DESC_SLOTS        12
+
+%define DN_HEADS_LEGACY_MAX 32
+%ifdef TERNARY_Q2
+%define Q2_BLOCK_SHIFT      6           ; GGML type 42: 64 weights in 18 bytes
+%define Q2_BLOCK_BYTES      18
+%define Q2_ROT_WIDTH        1024
+%define Q2_MAX_HIDDEN       17408
+%define Q2_MAX_LAYERS       64
+%define DN_HEADS_Q2_MAX     48
+%define DN_AB_STRIDE        (DN_HEADS_Q2_MAX * 4)
+%else
+%define DN_AB_STRIDE        (DN_HEADS_LEGACY_MAX * 4)
+%endif
 
 %endif
 ; --- Tokenizer Section Header Offsets (relative to base + off_tokenizer) ---
@@ -251,19 +267,19 @@
 %define CTX_BUF_PROBS       360
 %define CTX_FP16_SCALES     368         ; uint32: 0 = v1 fp32 scales, 1 = v2 fp16 scales
 %define CTX_SCALE_SHIFT     372         ; uint32: 3 = fp32 (K>>3), 4 = fp16 (K>>4)
-%define CTX_LMHEAD_PTR      376         ; Q8_0 [vocab, dim] logits weights (embed if tied)
+%define CTX_LMHEAD_PTR      376         ; [vocab, dim] logits weights (embed if tied)
 %ifdef QWEN35
 ; --- Qwen3.5 additions (relocated arena pointers first, 4 entries) ---
 %define CTX_BUF_DN_STATE    384         ; DeltaNet S [n_lin][H][128][128] f32 (zeroed at pos 0)
 %define CTX_BUF_DN_CONV     392         ; conv state [n_lin][3][conv_dim] f32 (adjacent to DN_STATE, zeroed with it)
-%define CTX_BUF_MISC        400         ; 1 KiB scratch: +0 a[H], +128 b[H], +512 delta[128]
+%define CTX_BUF_MISC        400         ; 1 KiB scratch: a[Hv], b[Hv] at +DN_AB_STRIDE
 %define CTX_BUF_ONES        408         ; conv_dim x 1.0f (silu(x) = silu_mul(x, ones))
 %define CTX_N_RELOC2        4
 %define CTX_N_FULL          416         ; number of full-attention layers (KV cache layers)
 %define CTX_N_LIN           424         ; number of DeltaNet layers
 %define CTX_ROT_DIM         432
 %define CTX_FLAGS2          440
-%define CTX_LIN_HEADS       448         ; Hk == Hv
+%define CTX_LIN_HEADS       448         ; Hv (Hk == Hv in legacy v3)
 %define CTX_LIN_DIM         456         ; Dk == Dv == 128 (asserted)
 %define CTX_CONV_DIM        464         ; 2*Hk*Dk + Hv*Dv
 %define CTX_VAL_DIM         472         ; Hv*Dv
@@ -286,7 +302,16 @@
 %define CTX_KV_HEAD_BYTES   600         ; uint64: stride between kv heads (Linux: a whole context of positions)
 %define CTX_KV_V_OFF        608         ; uint64: offset of the V half from a block's K
 %define CTX_KV_BLOCK_BYTES  616         ; uint64: total bytes per block (K half + V half)
+%ifdef TERNARY_Q2
+%define CTX_SIGNS_DIM       624         ; sign segments are distinct even when their widths match
+%define CTX_SIGNS_Q         632
+%define CTX_SIGNS_HIDDEN    640
+%define CTX_BUF_Q2_ROT      648         ; float32[max(dim, q_dim, hidden_dim)]
+%define CTX_LIN_K_HEADS     656         ; Hk
+%define CTX_SIZE            672
+%else
 %define CTX_SIZE            640
+%endif
 %else
 ; Q4_0 / Q4_K (v4): row_stride(K) = (K >> q4) + (K >> scale_shift), q4 = 1 for Q4, 0 for Q8_0
 %define CTX_Q4_LAYERS       384         ; uint32: Q4C_* mask of the Q4 projection groups

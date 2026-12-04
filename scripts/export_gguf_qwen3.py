@@ -207,15 +207,20 @@ def qwen3_tokenizer(gguf):
             if tid not in EOS_IDS:
                 raise ExportError(f"{key}: unsupported stop token ID {tid}; expected one of {EOS_IDS}")
 
+    return gguf_bpe_blob(gguf, REQUIRED_TOKENS, min(EOS_IDS))
+
+
+def gguf_bpe_blob(gguf, required_tokens, first_special):
+    prefix = "tokenizer.ggml."
     pieces = gguf.field(prefix + "tokens", list)
     types = gguf.field(prefix + "token_type", list)
     merges = gguf.field(prefix + "merges", list)
     if len(pieces) != len(types) or not all(isinstance(m, str) for m in merges):
-        raise ExportError("invalid Qwen3 tokenizer token types or merge strings")
-    for tid, piece in REQUIRED_TOKENS.items():
-        kind = (1,) if tid < 151643 else (3, 4)
-        if pieces[tid] != piece or types[tid] not in kind:
-            raise ExportError(f"Qwen3 tokenizer: expected {piece!r} at ID {tid}")
+        raise ExportError("invalid tokenizer token types or merge strings")
+    for tid, piece in required_tokens.items():
+        kind = (1,) if tid < first_special else (3, 4)
+        if tid >= len(pieces) or pieces[tid] != piece or types[tid] not in kind:
+            raise ExportError(f"tokenizer: expected {piece!r} at ID {tid}")
 
     vocab, raw = {}, []
     u2b = {v: k for k, v in bytes_to_unicode().items()}
@@ -335,7 +340,7 @@ def validate_tensors(gguf, plan):
         if info.ggml_type != dtype:
             name = matrix.name if matrix else "F32"
             raise ExportError(f"{spec.name}: expected GGML {name} ({dtype}), got type {info.ggml_type}")
-        size = matrix.row_bytes(spec.dims[0]) * spec.dims[1] if matrix else 4 * spec.dims[0]
+        size = matrix.row_bytes(spec.dims[0]) * spec.dims[1] if matrix else 4 * math.prod(spec.dims)
         end = info.offset + size
         if gguf.data_start + end > gguf.size:
             raise ExportError(f"{spec.name}: payload extends past end of GGUF")
@@ -351,7 +356,7 @@ def validate_tensors(gguf, plan):
 def write_tensor(out, gguf, spec):
     gguf.file.seek(gguf.data_start + gguf.tensors[spec.name].offset)
     if spec.matrix is None:
-        out.write(gguf.read(4 * spec.dims[0]))
+        out.write(gguf.read(4 * math.prod(spec.dims)))
         return
     cols, rows = spec.dims
     layout = spec.matrix

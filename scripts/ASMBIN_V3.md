@@ -41,7 +41,7 @@ All integers are little endian. Every tensor and section start is 64-byte aligne
 | 156 | u32 | lin_v_dim | 128 |
 | 160 | u32 | conv_k | 4 |
 | 164 | u32 | rot_dim | 64 (= int(256 * partial_rotary_factor 0.25); Qwen3: head_dim) |
-| 168 | u32 | flags2 | 3 = ATTN_OUT_GATE(1) \| NORMS_1PW_BAKED(2); EXT_QUANT = 0x04 |
+| 168 | u32 | flags2 | 3 = ATTN_OUT_GATE(1) \| NORMS_1PW_BAKED(2); optional EXT_QUANT (0x04) or TERNARY (0x08) |
 | 172 | u32 | reserved | 0 |
 | **176** | u32 | **tok_endoftext** | 248044  |
 | 180 | u32 | tok_im_start | 248045 |
@@ -53,12 +53,13 @@ All integers are little endian. Every tensor and section start is 64-byte aligne
 | 204 | u32 | tok_nl | 198 (`\n`) |
 | 208 | u32 | tok_nl2 | 271 (`\n\n`) |
 | 212 | u32 | argmax_limit | 248077 (valid token ids are < this; rows 248077..248319 are junk, never argmax/sample them) |
-| 216 | u64 | off_lm_head | 0 for tied, otherwise absolute offset of a separate Q8_0 `[vocab_size][dim]` under EXT_QUANT |
-| 224..255 | | reserved | 0 |
+| 216 | u64 | off_lm_head | 0 for tied; absolute offset of a separate `[vocab_size][dim]` head for EXT_QUANT (Q8_0) or TERNARY (Q2_0) |
+| 224 | u64 | off_signs | 0 unless TERNARY is set; absolute offset of the sign table |
+| 232..255 | | reserved | 0 |
 
 All `tok_*`/`argmax_limit` fields are 0 for Qwen3 files: the kernel then uses its built-in Qwen3 ids and vocab_size.
 A reader of the format should treat `argmax_limit` as the number of sampleable ids.
-`TIED_EMB` in `flags` is set exactly when `off_lm_head` is zero. An untied head uses the same row layout and scale width as the embedding, starts at a 64-byte aligned offset beyond the header, and must fit within `file_size`. The embedding always stays Q8_0.
+`TIED_EMB` in `flags` is set exactly when `off_lm_head` is zero. An untied head uses the same row layout and scale width as the embedding, starts at a 64-byte aligned offset beyond the header, and must fit within `file_size`. The embedding stays Q8_0 in plain and EXT_QUANT files.
 
 ## Descriptor table (at off_layer_table = 256, 24 x 136 B)
 
@@ -125,3 +126,31 @@ LD=x86_64-linux-gnu-ld python3 scripts/test_qwen35_v3.py --native --runner 'qemu
 `--keep-q8` (also `--q8-keep`) takes any of `qkv`, `o`, `gate_up`, and `down`. `qkv` covers the whole fused slot, including the full-attention gate or DeltaNet z. With `--quant q4_0`, the other slots use Q4_0. Untied configs require a checkpoint `lm_head.weight` of shape `[vocab_size, dim]`; it is exported as Q8_0 regardless of projection format.
 
 The synthetic test also runs without `--native` to check export and the Python verifier. The native test links the production NASM loader and forward pass and compares exact activation taps and logits between Q4_0 and equivalent Q8_0 weights for both layer types. It also checks the slot extents and loader refusals.
+
+## Ternary Bonsai 2.5 27B text extension (Linux)
+
+The official [Prism Q2_0 GGUF](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) is a Qwen3.5 decoder with Hadamard-folded weights. This extension uses `flags2 = 0x0b`: the original gated attention and baked norms plus bit 3 for ternary. Bit 2 (EXT_QUANT) must be clear and all descriptor quant words must be zero. Offset 216 points to the required untied Q2_0 head. Offset 224 is a u64 pointer to a 64-byte aligned table of int8 signs, in the order `[dim | n_heads*head_dim | hidden_dim]`. Each byte is `-1` or `+1`. Other header fields and slot assignments above are unchanged.
+
+Embeddings, slots 2–5, and the output head store consecutive native GGML Q2_0 blocks. A block has a little-endian FP16 scale and 16 bytes of codes for 64 values. Code `i` occupies bits `2*(i%4)` through `2*(i%4)+1` in byte `i/4` and represents `(code-1)*scale`. Rows have no padding. The FP32 norm, convolution, alpha, beta, and decay tensors retain their v3 layouts.
+
+Each folded matrix reads `H(Dx)` instead of `x`: apply that input width's signs `D` and run a normalized Walsh–Hadamard transform `H` over independent blocks of 1,024 elements. The embedding lookup restores the primal basis with `D(Hx)`. DeltaNet head `h` uses Q/K head `h % Hk`; before the folded output projection, reorder the value heads so source head `h` goes to `(h % Hk) * (Hv / Hk) + h / Hk`. This order matches the [upstream llama.cpp implementation](https://github.com/ggml-org/llama.cpp/pull/29600).
+
+Only the Phase 1 AVX2/FMA/F16C hybrid executable accepts this layout. The original Qwen3 Linux executable and bare-metal builds continue to reject it; a Multiboot 1 module cannot carry the 7.67 GB file. The converter accepts the official group-64 `Q2_0` variant without a draft head. `PTQ1_0`, `PQ2_0`, vision and MTP are outside this text path.
+
+```sh
+python3 scripts/export_gguf_ternary_bonsai.py --gguf Ternary-Bonsai-2.5-27B-Q2_0.gguf \
+    --out bonsai-27b.asmbin --max-seq-len 128
+make inference-qwen35
+build/asm-llm-qwen35 -m bonsai-27b.asmbin --tokens 9419 -c 128 -n 1 -t 1 --print-tokens
+```
+
+Token 9419 is `Hello`. Use explicit IDs from the model tokenizer for an exact prompt comparison. This path does not apply the GGUF chat template or claim full 262K context parity.
+
+The ternary matmul runs on one thread. Local correctness checks on an x86-64 Linux system with AVX2/FMA/F16C:
+
+```sh
+make inference inference-qwen35 build/test_ternary
+python3 scripts/test_ternary_bonsai_import.py
+python3 scripts/ternary_kernel_test.py build/test_ternary
+python3 scripts/test_ternary_bonsai_runtime.py build/asm-llm-qwen35 --legacy-engine build/asm-llm
+```

@@ -381,10 +381,19 @@ _start:
     mov     rdi, [rbp + CTX_BUF_PROMPT]
     xor     r12d, r12d                  ; count
 .csv_lp:
+%ifdef QWEN35
+    cmp     r12, MAX_PROMPT_TOKENS
+    jae     .err_tokens
+    mov     al, [rsi]
+    sub     al, '0'
+    cmp     al, 9
+    ja      .err_tokens
+%else
     cmp     byte [rsi], 0
     je      .have_prompt
     cmp     r12, MAX_PROMPT_TOKENS
     jae     .have_prompt
+%endif
     xor     eax, eax
 .csv_num:
     movzx   edx, byte [rsi]
@@ -393,11 +402,23 @@ _start:
     ja      .csv_sep
     imul    rax, rax, 10
     add     rax, rdx
+%ifdef QWEN35
+    cmp     rax, [rbp + CTX_VOCAB_SIZE]
+    jae     .err_tokens
+%endif
     inc     rsi
     jmp     .csv_num
 .csv_sep:
     mov     [rdi + r12*4], eax
     inc     r12
+%ifdef QWEN35
+    cmp     byte [rsi], 0
+    je      .have_prompt
+    cmp     byte [rsi], ','
+    jne     .err_tokens
+    inc     rsi
+    jmp     .csv_lp
+%else
     cmp     byte [rsi], ','
     jne     .csv_chk_end
     inc     rsi
@@ -407,6 +428,7 @@ _start:
     je      .have_prompt
     inc     rsi
     jmp     .csv_lp
+%endif
 
 .have_prompt:
     test    r12, r12
@@ -600,6 +622,14 @@ _start:
     call    write_cstr
     mov     edi, 3
     call    sys_exit_group
+%ifdef QWEN35
+.err_tokens:
+    mov     edi, 2
+    lea     rsi, [rel msg_err_tokens]
+    call    write_cstr
+    mov     edi, 3
+    call    sys_exit_group
+%endif
 
 .err_cpu:
     mov     edi, 2
@@ -810,12 +840,20 @@ run_tokens:
     lea     rax, [r13 + 2]
     cmp     rax, [rbp + CTX_MAX_SEQ]
     jae     .save_chat_pos
+%ifdef QWEN35
+    mov     edi, [rbp + CTX_TOK_IM_END]
+%else
     mov     edi, TOK_IM_END
+%endif
     mov     rsi, r13
     xor     edx, edx
     call    transformer_forward
     inc     r13
+%ifdef QWEN35
+    mov     edi, [rbp + CTX_TOK_NL]
+%else
     mov     edi, TOK_NL
+%endif
     mov     rsi, r13
     xor     edx, edx
     call    transformer_forward
@@ -1006,12 +1044,20 @@ pick_next_token:
     vucomiss xmm0, xmm1
     ja      .sample
     mov     rdi, [rax + CTX_BUF_LOGITS]
+%ifdef QWEN35
+    mov     rsi, [rax + CTX_SAMPLE_N]
+%else
     mov     rsi, [rax + CTX_VOCAB_SIZE]
+%endif
     jmp     argmax_f32
 .sample:
     mov     rdi, [rax + CTX_BUF_LOGITS]
     mov     rsi, [rax + CTX_BUF_PROBS]
+%ifdef QWEN35
+    mov     rdx, [rax + CTX_SAMPLE_N]
+%else
     mov     rdx, [rax + CTX_VOCAB_SIZE]
+%endif
     vmovss  xmm1, [rel opt_topp]
     lea     rcx, [rel opt_rng]
     jmp     sample_top_p
@@ -1106,6 +1152,9 @@ msg_ctx_full:   db "[chat] context full, resetting KV-cache", 10, 0
 msg_think_on:   db "[mode] think=1", 10, 0
 msg_think_off:  db "[mode] think=0", 10, 0
 msg_err_model:  db "error: failed to load .asmbin model", 10, 0
+%ifdef QWEN35
+msg_err_tokens: db "error: --tokens requires 1 to 8192 comma-separated token IDs within the vocabulary", 10, 0
+%endif
 msg_err_prompt: db "error: empty prompt", 10, 0
 %if AVX1
 msg_err_cpu:    db "error: CPU lacks AVX, SSSE3 or SSE4.1 support", 10, 0
@@ -1113,12 +1162,18 @@ msg_err_cpu:    db "error: CPU lacks AVX, SSSE3 or SSE4.1 support", 10, 0
 msg_err_cpu:    db "error: CPU lacks AVX2, FMA or F16C support", 10, 0
 %endif
 msg_usage:
-%if AVX1
+%ifdef QWEN35
+    db "asm-llm-qwen35 (pure x86-64 AVX2/FMA/F16C Qwen3.5 inference, zero libc)", 10
+%elif AVX1
     db "asm-llm (pure x86-64 AVX1 Qwen3-0.6B Q8_0, zero libc)", 10
 %else
     db "asm-llm (pure x86-64 AVX2/FMA Qwen3-0.6B Q8_0, zero libc)", 10
 %endif
+%ifdef QWEN35
+    db "Usage: asm-llm-qwen35 -m <model.asmbin> [options]", 10
+%else
     db "Usage: asm-llm -m <model.asmbin> [options]", 10
+%endif
     db "  -m <path>            Path to .asmbin model (required)", 10
     db "  -p <prompt>          Prompt text (default: Hello!)", 10
     db "  -n <max_tokens>      Max generated tokens (default: 128)", 10
@@ -1135,7 +1190,11 @@ msg_usage:
     db "  --dump-all-logits <path> Dump float32 logits of every prompt position", 10
     db "  --print-tokens       Print prompt & generated token IDs to stderr", 10
     db "  --pretok             Split the prompt like the Qwen tokenizer before BPE", 10
+%ifdef QWEN35
+    db "  --no-batch           Prefill token by token (already the default)", 10, 0
+%else
     db "  --no-batch           Prefill token by token (default: batches of 32)", 10, 0
+%endif
 
 section .bss
 alignb 8
