@@ -204,13 +204,14 @@ def main():
     ap.add_argument("--threads", default="1,3,7", help="comma-separated counts or 'all' (1..64)")
     ap.add_argument("--runner", default="", help="optional command prefix, e.g. qemu-x86_64 -cpu max")
     ap.add_argument("--reject-bin", type=Path, action="append", default=[], help="an unsupported build")
-    ap.add_argument("--base-bin", type=Path, help="unmodified v4 engine to check forward rejection")
+    ap.add_argument("--base-bin", type=Path, help="main's engine for the Q8_0 reference and Q1_0 rejection")
     args = ap.parse_args()
     threads = list(range(1, 65)) if args.threads == "all" else list(map(int, args.threads.split(",")))
     if not all(1 <= t <= 64 for t in threads):
         ap.error("--threads must be in 1..64")
     runner = shlex.split(args.runner)
     cmd = [*runner, args.bin.resolve()]
+    base = [*runner, args.base_bin.resolve()] if args.base_bin else None
     with tempfile.TemporaryDirectory(prefix="asmbin-q1-") as tmp:
         root = Path(tmp)
         q1, q8, logits = (root / name for name in ("q1.asmbin", "q8.asmbin", "logits.bin"))
@@ -220,12 +221,14 @@ def main():
             label = "tied" if tied else "untied"
             assert size1 < size8
             print(f"{label}: Q1_0 {size1:,} B; equivalent Q8_0 {size8:,} B", flush=True)
-            ref = infer(cmd, q8, 1, logits, dump_all=True)
+            ref = infer(base or cmd, q8, 1, logits, dump_all=True)
             floats = array("f", ref[0])
             if sys.byteorder != "little":
                 floats.byteswap()
             assert all(map(math.isfinite, floats))
             assert any(floats) and ref[0][:LOGIT_BYTES] != ref[0][-LOGIT_BYTES:]
+            if base:
+                compare(f"{label}, unchanged Q8_0", infer(cmd, q8, 1, logits, dump_all=True), ref)
             for t in threads:
                 compare(f"{label}, {t}T", infer(cmd, q1, t, logits, dump_all=True), ref)
             last = (ref[0][-LOGIT_BYTES:], *ref[1:])
@@ -236,8 +239,8 @@ def main():
         for binary in args.reject_bin:
             reject([*runner, binary.resolve()], q1, BUILD_ERR)
             print(f"PASS unsupported build: {binary}", flush=True)
-        if args.base_bin:
-            reject([*runner, args.base_bin.resolve()], q1,
+        if base:
+            reject(base, q1,
                    b"error: Q4 version, mask or block size is invalid\n")
             print(f"PASS unmodified v4 engine rejects Q1_0: {args.base_bin}", flush=True)
 

@@ -459,16 +459,6 @@ quantize_x_q8_0_to:
     vfmadd231ps ymm3, ymm7, ymm9
 %endmacro
 
-%macro REDUCE_4_ACCUMS_AVX2 0
-    vaddps  ymm0, ymm0, ymm1
-    vaddps  ymm2, ymm2, ymm3
-    vaddps  ymm0, ymm0, ymm2
-    vhaddps ymm0, ymm0, ymm0
-    vhaddps ymm0, ymm0, ymm0
-    vextractf128 xmm1, ymm0, 1
-    vaddss  xmm0, xmm0, xmm1
-%endmacro
-
 ; Macros: full dot product of one weight row with one quantized activation
 ; vector -> xmm0 (scalar). Shared by matmul_q8_0_range (1 token) and
 ; matmul_q8_0_batch_range (B tokens), so both execute the exact same FP
@@ -535,7 +525,13 @@ align 16
     vhaddps xmm0, xmm0, xmm0
     vhaddps xmm0, xmm0, xmm0
 %else
-    REDUCE_4_ACCUMS_AVX2
+    vaddps  ymm0, ymm0, ymm1
+    vaddps  ymm2, ymm2, ymm3
+    vaddps  ymm0, ymm0, ymm2
+    vhaddps ymm0, ymm0, ymm0
+    vhaddps ymm0, ymm0, ymm0
+    vextractf128 xmm1, ymm0, 1
+    vaddss  xmm0, xmm0, xmm1
 %endif
 %endmacro
 
@@ -603,8 +599,30 @@ align 16
     vhaddps xmm0, xmm0, xmm0
     vhaddps xmm0, xmm0, xmm0
 %else
-    REDUCE_4_ACCUMS_AVX2
+    vaddps  ymm0, ymm0, ymm1
+    vaddps  ymm2, ymm2, ymm3
+    vaddps  ymm0, ymm0, ymm2
+    vhaddps ymm0, ymm0, ymm0
+    vhaddps ymm0, ymm0, ymm0
+    vextractf128 xmm1, ymm0, 1
+    vaddss  xmm0, xmm0, xmm1
 %endif
+%endmacro
+
+; Four blocks' integer lanes in registers 0..3 -> xmm0 = float([T0 T1 T2 T3]).
+%macro A5_T4 0
+%if AVX1
+    vphaddd xmm0, xmm0, xmm1
+    vphaddd xmm2, xmm2, xmm3
+    vphaddd xmm0, xmm0, xmm2
+%else
+    vphaddd ymm0, ymm0, ymm1
+    vphaddd ymm2, ymm2, ymm3
+    vphaddd ymm0, ymm0, ymm2
+    vextracti128 xmm1, ymm0, 1
+    vpaddd  xmm0, xmm0, xmm1
+%endif
+    vcvtdq2ps xmm0, xmm0
 %endmacro
 
 %if !AVX1
@@ -648,12 +666,7 @@ align 16
     A5_BLK  1, rbx + 32
     A5_BLK  2, rbx + 64
     A5_BLK  3, rbx + 96
-    vphaddd ymm0, ymm0, ymm1
-    vphaddd ymm2, ymm2, ymm3
-    vphaddd ymm0, ymm0, ymm2
-    vextracti128 xmm1, ymm0, 1
-    vpaddd  xmm0, xmm0, xmm1            ; [T0 T1 T2 T3]
-    vcvtdq2ps xmm0, xmm0
+    A5_T4
 %if %1
     vcvtph2ps xmm2, qword [r8 + r9*2]
 %else
@@ -844,9 +857,9 @@ dequant_row_q1_0:
     jnz     .block
     ret
 
-; One group of 32 weights from four packed bytes, paired with one Q8 activation
-; block. Each sign byte expands to eight lanes; vpsignb applies the weight signs.
-%macro Q1_DOT_32 4                    ; packed offset, activation offset, scale selector, accumulator
+; Four packed bytes -> one block of exact integer partial sums. Expand each
+; sign byte to eight lanes and apply the weight signs to the Q8 activations.
+%macro Q1_DOT_32 3                    ; packed offset, activation offset, result YMM
     vpbroadcastd ymm4, [rax + 2 + %1]
     vpshufb ymm4, ymm4, ymm13
     vpand   ymm4, ymm4, ymm14
@@ -855,14 +868,11 @@ dequant_row_q1_0:
     vmovdqa ymm5, [r10 + %2]
     vpsignb ymm4, ymm5, ymm4
     vpmaddubsw ymm4, ymm11, ymm4        ; abs <= 254 per pair, no saturation
-    vpmaddwd ymm4, ymm4, ymm15
-    vcvtdq2ps ymm4, ymm4
-    vpermilps ymm5, ymm9, %3
-    vfmadd231ps %4, ymm4, ymm5
+    vpmaddwd %3, ymm4, ymm15
 %endmacro
 
-; Same range ABI as matmul_q8_0_range. Four Q8 activation scales per Q1 scale,
-; with the same four accumulators and reduction order as the Q8 FP16 kernel.
+; Same range ABI and arithmetic order as ROWDOT_A5, with one FP16 weight
+; scale shared by the four blocks and no tail (K is a multiple of 128).
 matmul_q1_0_range:
     mov     rsi, r9
     sub     rsi, r8                    ; rows left = r1 - r0
@@ -878,32 +888,32 @@ matmul_q1_0_range:
     vmovdqa ymm14, [rel q1_bit_lanes]
     vpbroadcastw ymm15, [rel q8_one16]
 .row:
-    vxorps  ymm0, ymm0, ymm0
-    vxorps  ymm1, ymm1, ymm1
-    vxorps  ymm2, ymm2, ymm2
-    vxorps  ymm3, ymm3, ymm3
+    vxorps  xmm10, xmm10, xmm10        ; F0..F3, as in the Q8_0 kernel
     mov     rax, rdi
     add     rdi, r9                    ; end of this row / start of next row
     lea     r10, [rel q8_xq]
     lea     r11, [rel q8_xs]
 .block:
+    Q1_DOT_32  0,  0, ymm0
+    Q1_DOT_32  4, 32, ymm1
+    Q1_DOT_32  8, 64, ymm2
+    Q1_DOT_32 12, 96, ymm3
+    A5_T4
     movzx   ecx, word [rax]
     vmovd   xmm9, ecx
     vcvtph2ps xmm9, xmm9
     vshufps xmm9, xmm9, xmm9, 0
     vmulps  xmm9, xmm9, [r11]
-    vinsertf128 ymm9, ymm9, xmm9, 1
-    Q1_DOT_32  0,  0, 0x00, ymm0
-    Q1_DOT_32  4, 32, 0x55, ymm1
-    Q1_DOT_32  8, 64, 0xAA, ymm2
-    Q1_DOT_32 12, 96, 0xFF, ymm3
+    vfmadd231ps xmm10, xmm0, xmm9
     add     rax, Q1_BLOCK_BYTES
     add     r10, Q1_BLOCK_WEIGHTS
     add     r11, 16                    ; four FP32 activation scales
     cmp     rax, rdi
     jb      .block
 
-    REDUCE_4_ACCUMS_AVX2
+    vhaddps xmm0, xmm10, xmm10
+    vhaddps xmm0, xmm0, xmm0
+    vaddss  xmm0, xmm0, xmm12           ; +0, matching ROWDOT_A5 without tail blocks
     vmovss  [rdx], xmm0
     add     rdx, 4
     dec     rsi
@@ -1091,22 +1101,6 @@ dequant_row_q4_0:
     vpmaddwd   ymm%4, ymm%4, ymm15
 %endmacro
 %endif
-
-; Four blocks' integer lanes in registers 0..3 -> xmm0 = float([T0 T1 T2 T3]).
-%macro A5_T4 0
-%if AVX1
-    vphaddd xmm0, xmm0, xmm1
-    vphaddd xmm2, xmm2, xmm3
-    vphaddd xmm0, xmm0, xmm2
-%else
-    vphaddd ymm0, ymm0, ymm1
-    vphaddd ymm2, ymm2, ymm3
-    vphaddd ymm0, ymm0, ymm2
-    vextracti128 xmm1, ymm0, 1
-    vpaddd  xmm0, xmm0, xmm1
-%endif
-    vcvtdq2ps xmm0, xmm0
-%endmacro
 
 ; ----------------------------------------------------------------------------
 ; void matmul_q4_0_range(const void *W, const float *x, float *out,

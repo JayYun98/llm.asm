@@ -63,6 +63,8 @@ make inference
 
 Q1_0 needs the default Phase 1 Linux build with AVX2, FMA, F16C and `FAST_Q8=1`. The engine uses its own prompt handling. To compare with llama.cpp, use the same prompt and context and pass `--rope-scaling none --rope-freq-scale 1`.
 
+The Q1_0 dot product follows the AVX2 Q8_0 accumulation order: it sums each 32-value dot product in integers before scaling and adding it. `python3 scripts/test_q1.py --base-bin /path/to/main/build/asm-llm` checks packed logits and greedy tokens against an equivalent Q8_0 model on a separate build of `main`.
+
 ## Step-by-Step Guide
 
 ### 1. Download `Qwen/Qwen3-0.6B`
