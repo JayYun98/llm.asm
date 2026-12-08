@@ -8,6 +8,10 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
+
+import export_weights
+from export_gguf_qwen3 import GGUFReader, qwen3_tokenizer
 
 IMPORTER = Path(__file__).resolve().with_name("export_gguf_qwen3.py")
 VOCAB = 151672
@@ -234,6 +238,10 @@ def verify_refusals(root, metadata, tensors):
     for key in ("tokenizer.ggml.eot_token_id", "tokenizer.ggml.eom_token_id"):
         refused(f"{key}: unsupported stop token ID 151669", fields={**metadata, key: (4, 151669)})
     refused("tokenizer merge 0: unknown piece", fields={**metadata, "tokenizer.ggml.merges": (9, (8, ["x y"]))})
+    refused("duplicate pair", fields={**metadata, "tokenizer.ggml.merges": (9, (8, MERGES + MERGES[:1]))})
+    refused("table must have an empty slot", fields={
+        **metadata, "tokenizer.ggml.merges": (9, (8, [MERGES[0]] * export_weights.HT_SIZE)),
+    })
     emb = tensors["token_embd.weight"]
     refused("expected GGML Q8_0", entries={**tensors, "output.weight": (emb[0], 41, *emb[2:])})
     norm = tensors["output_norm.weight"]
@@ -247,6 +255,33 @@ def verify_refusals(root, metadata, tensors):
     dims, kind, wire, split = emb
     # The last weight is in the second chunk, after the temporary output has data.
     refused("Q8_0 weight code -128", entries={**tensors, "token_embd.weight": (dims, kind, wire[:-1] + b"\x80", split)})
+
+
+def verify_exit_paths(root, source):
+    output_dir = root / "existing-directory.asmbin"
+    output_dir.mkdir()
+    for src, dest in ((root / "missing.gguf", root / "unused.asmbin"), (source, output_dir)):
+        result = convert(src, dest)
+        assert result.returncode == 2 and result.stderr.startswith("error: "), result
+        assert not list(root.glob(f"{dest.name}.tmp*"))
+    assert not (root / "unused.asmbin").exists() and output_dir.is_dir()
+    result = convert(source, source)
+    assert result.returncode == 2 and "must be different files" in result.stderr, result
+    print("PASS nonzero exits for input/output I/O and same input/output file")
+
+
+def verify_probe_limit(source):
+    # Force ordinary fixture merges to collide in a tiny table with room left.
+    with source.open("rb") as file:
+        gguf = GGUFReader(file)
+    with patch.multiple(export_weights, create=True, HT_BITS=3, HT_SIZE=8, HT_MASK=7, MAX_MERGE_PROBES=1):
+        try:
+            qwen3_tokenizer(gguf)
+        except export_weights.ExportError as e:
+            assert "merge table probe limit" in str(e), e
+        else:
+            raise AssertionError("expected an error at the merge table probe limit")
+    print("PASS bounded merge probing in a table that is not full")
 
 
 def verify_engine(engine, models, root):
@@ -290,6 +325,8 @@ def main():
             print(f"PASS {label}: every tensor byte, header, byte alphabet, decoded pieces and BPE merges")
             models.append(out)
         verify_metadata_variants(root, metadata, tensors, models[0])
+        verify_exit_paths(root, src)
+        verify_probe_limit(src)
         verify_refusals(root, metadata, tensors)
         if engine:
             verify_engine(engine, models, root)

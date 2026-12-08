@@ -45,6 +45,8 @@ The importer copies the FP16 scale and signed weight bytes into `.asmbin` v2 row
 
 The output context defaults to the smaller of 4,096 and the GGUF context length. Set `--max-seq-len N` to choose a different limit. The engine's `-c` flag sets the context for a run, up to the limit in the file.
 
+The importer refuses merge tables that are full or require more than 128 probes to insert a merge. Invalid input and I/O errors exit with status 2 and leave an existing output file in place.
+
 For an offline check with a synthetic GGUF, run `python3 scripts/test_export_gguf_qwen3.py`. Add `--engine build/asm-llm` to exercise the loader and tokenizer. `make export-check` runs both the GGUF and safetensors checks with the engine.
 
 ## Step-by-Step Guide

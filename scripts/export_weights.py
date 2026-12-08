@@ -122,6 +122,8 @@ TOK_HEADER_SIZE = 64
 HT_BITS = 19
 HT_SIZE = 1 << HT_BITS  # 524,288 slots for 151,387 merges (load factor ~0.289)
 HT_MASK = HT_SIZE - 1
+# Bound linear probing even below capacity. Stock Qwen3 needs at most 13 probes.
+MAX_MERGE_PROBES = 128
 FIB_MULT = 0x9E3779B97F4A7C15
 
 
@@ -481,6 +483,8 @@ def pack_tokenizer_blob(vocab, merges, tok_raw) -> bytes:
         while ht_rank[slot] != 0xFFFFFFFF:
             if ht_keys[slot] == key:
                 raise ExportError(f"tokenizer merge {rank}: duplicate pair {m!r}")
+            if probes == MAX_MERGE_PROBES:
+                raise ExportError(f"tokenizer merge {rank}: merge table probe limit ({MAX_MERGE_PROBES}) exceeded")
             slot = (slot + 1) & HT_MASK
             probes += 1
         ht_keys[slot] = key
