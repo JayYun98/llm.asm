@@ -697,6 +697,9 @@ tok_write_stdout:
 section .bss
 %ifdef BARE_METAL
 alignb 16
+; For n bytes, the list uses 16*n bytes and the tree uses 2*L qwords,
+; with L = next power of two >= n (including all padding leaves).
+; BPE_OS_SLOTS is a power of two, so both n and L are <= BPE_OS_SLOTS.
 bpe_os_work:   resb 32 * BPE_OS_SLOTS
 %else
 alignb 8
