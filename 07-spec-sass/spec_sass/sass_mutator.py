@@ -237,9 +237,10 @@ class SM86CubinMutator:
         i = 0
         while i < len(lines):
             line = lines[i]
-            section = re.match(r'^\s*\.section\s+(?:"([^"]+)"|([^,\s]+))', line)
-            if section:
-                in_target = (section.group(1) or section.group(2)) == self.sec_name
+            if ".section" in line:
+                section = re.match(r'^\s*\.section\s+(?:"([^"]+)"|([^,\s]+))', line)
+                if section:
+                    in_target = (section.group(1) or section.group(2)) == self.sec_name
             if in_target:
                 m = re.search(r"/\*([0-9a-f]+)\*/\s+(.*?);\s+/\* 0x([0-9a-f]{16}) \*/", line)
                 if m and i + 1 < len(lines):
