@@ -196,7 +196,7 @@ kernel_main:
     call    fb_console_set_fg
 
     lea     rdi, [rel line_buf]
-    mov     esi, LINE_BUF_SIZE
+    mov     esi, SHELL_LINE_BUF_SIZE
     call    console_readline
     cmp     rax, -1
     je      .do_shutdown
@@ -1333,6 +1333,6 @@ g_last_res:         resb SBR_SIZE
 g_autorun_timeout:  resq 1
 g_autorun_mode:     resd 1
 g_auto_shutdown:    resd 1
-line_buf:           resb LINE_BUF_SIZE
+line_buf:           resb SHELL_LINE_BUF_SIZE
 hud_buf:            resb 256
 asm_src_buf:        resb ASM_SRC_MAX
