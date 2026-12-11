@@ -31,6 +31,7 @@ extern console_write_cstr
 extern console_write_hex64
 extern console_write_dec
 extern console_readline
+extern console_readline_checked
 extern pic_remap_and_mask
 extern timer_init
 extern timer_ns
@@ -197,9 +198,11 @@ kernel_main:
 
     lea     rdi, [rel line_buf]
     mov     esi, SHELL_LINE_BUF_SIZE
-    call    console_readline
+    call    console_readline_checked
     cmp     rax, -1
     je      .do_shutdown
+    cmp     rax, CONSOLE_LINE_TOO_LONG
+    je      .line_too_long
     test    rax, rax
     jz      .shell_loop
 
@@ -490,6 +493,11 @@ kernel_main:
 
 .do_asm_mode:
     call    cmd_live_asm
+    jmp     .shell_loop
+
+.line_too_long:
+    lea     rdi, [rel msg_line_too_long]
+    call    console_write_cstr
     jmp     .shell_loop
 
 .do_shutdown:
@@ -1224,6 +1232,7 @@ msg_tsc:            db " (1kHz)  TSC=", 0
 msg_mhz_nl:         db " MHz", 10, "[boot] Type 'help' or 'selftest'.", 10, 0
 
 msg_prompt:         db "zero-app> ", 0
+msg_line_too_long:  db "Command line too long.", 10, 0
 msg_unknown_cmd:    db "Unknown command. Type 'help'.", 10, 0
 msg_help:
     db "Commands:", 10
