@@ -241,8 +241,9 @@ class _SafetensorsReader:
 
     def __init__(self, model_dir: Path, files: ExitStack) -> None:
         self.weight_map: Dict[str, str] = {}
+        index_path = model_dir / "model.safetensors.index.json"
         try:
-            index_json = (model_dir / "model.safetensors.index.json").read_text(encoding="utf-8")
+            index_json = index_path.read_text(encoding="utf-8")
         except FileNotFoundError:
             shard_files = ["model.safetensors"]
         else:
@@ -253,11 +254,14 @@ class _SafetensorsReader:
                 raise ValueError("Invalid safetensors weight_map")
             shard_files = sorted(set(self.weight_map.values()))
 
+        self.source_paths = [index_path]
         self.missing: List[str] = []
         self._shards: Dict[str, _Shard] = {}
         for sf in shard_files:
+            path = model_dir / sf
+            self.source_paths.append(path)
             try:
-                f = files.enter_context((model_dir / sf).open("rb"))
+                f = files.enter_context(path.open("rb"))
             except FileNotFoundError:
                 self.missing.append(sf)
                 continue
@@ -417,10 +421,29 @@ def _open_cached_pack(
             cached.close()
 
 
+def _check_pack_destination(cache_path: Path, source_paths: Tuple[Path, ...]) -> None:
+    resolved = cache_path.resolve()
+    try:
+        cached = cache_path.stat()
+    except FileNotFoundError:
+        cached = None
+    for path in source_paths:
+        same = path.resolve() == resolved
+        if not same and cached is not None:
+            try:
+                same = os.path.samestat(cached, path.stat())
+            except FileNotFoundError:
+                pass
+        if same:
+            raise ValueError(f"Q4_K cache path {cache_path} must differ from model input {path}")
+
+
 def _build_pack(
     reader: _SafetensorsReader, cfg: Dict, cache_path: Path,
     identity: Dict[str, str], progress_cb: Optional[Callable[[str], None]],
+    *, source_paths: Tuple[Path, ...],
 ) -> BinaryIO:
+    _check_pack_destination(cache_path, source_paths)
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = cache_path.with_name(f"{cache_path.name}.{uuid4().hex}.tmp")
     out_f = tmp.open("x+b")
@@ -500,7 +523,8 @@ def prepare_or_load_qwen3_q4k(
     """Yield the config and the validated pack file, even if its path is replaced."""
     model_dir = Path(model_dir)
     cache_path = Path(cache_path)
-    cfg = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
+    config_path = model_dir / "config.json"
+    cfg = json.loads(config_path.read_text(encoding="utf-8"))
     config_sha256 = _json_sha256(cfg)
     identity = {"format": _PACK_SOURCE_FORMAT, "config_sha256": config_sha256}
     with ExitStack() as files:
@@ -516,7 +540,8 @@ def prepare_or_load_qwen3_q4k(
                 raise FileNotFoundError(
                     f"No valid Q4_K pack at {cache_path}; missing weight files in {model_dir}: {missing}"
                 )
-            pack = _build_pack(reader, cfg, cache_path, identity, progress_cb)
+            source_paths = (config_path, model_dir / "tokenizer.json", *reader.source_paths)
+            pack = _build_pack(reader, cfg, cache_path, identity, progress_cb, source_paths=source_paths)
 
     with pack:
         if missing:

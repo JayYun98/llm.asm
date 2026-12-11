@@ -120,6 +120,39 @@ class TestQwen3PackHost(unittest.TestCase):
         self.root = Path(tmp.name)
         self.cache = self.root / "shared.pack"
 
+    def test_cache_destination_cannot_replace_model_inputs(self):
+        cases = (
+            ("single", "model.safetensors", False, None),
+            ("shard", "model-00002-of-00002.safetensors", True, None),
+            ("index", "model.safetensors.index.json", True, None),
+            ("absent index", "model.safetensors.index.json", False, None),
+            ("config", "config.json", False, None),
+            ("tokenizer", "tokenizer.json", False, None),
+            ("hardlink", "model.safetensors", False, os.link),
+            ("symlink", "model.safetensors", False, os.symlink),
+        )
+        for i, (name, filename, sharded, link) in enumerate(cases):
+            with self.subTest(name=name):
+                model = self.root / f"model-{i}"
+                _write_model(model, 2, sharded=sharded)
+                source = model / filename
+                if name == "tokenizer":
+                    source.write_text('{"model": {"vocab": {}, "merges": []}}', encoding="utf-8")
+                before = source.read_bytes() if source.exists() else None
+                destination = source
+                if link is not None:
+                    destination = self.root / f"alias-{i}.pack"
+                    link(source, destination)
+
+                with self.assertRaisesRegex(ValueError, "cache path.*model input"):
+                    with prepare_or_load_qwen3_q4k(model, destination, progress_cb=self.fail):
+                        self.fail("Accepted a model input as a cache destination")
+                if before is None:
+                    self.assertFalse(source.exists())
+                else:
+                    self.assertEqual(source.read_bytes(), before)
+                    self.assertTrue(destination.samefile(source))
+
     def test_reuses_pack_for_unchanged_checkpoint(self):
         model = self.root / "model"
         _write_model(model, 2)

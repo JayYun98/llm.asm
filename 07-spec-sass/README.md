@@ -69,6 +69,9 @@ are available. Keep the source and pack files stable while loading. Cache
 writers publish by atomic replacement, and an upload keeps using the pack
 it opened if the path is replaced.
 
+When rebuilding a pack, choose a cache path separate from the model
+configuration, tokenizer, shard index, and weight files.
+
 With NumPy installed, run the pack cache tests without CUDA using
 `python3 -B -m unittest discover -s tests -p test_qwen3_pack_host.py -v`.
 
