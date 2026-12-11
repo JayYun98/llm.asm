@@ -182,6 +182,10 @@ Captured from a real PTY (exact 80x24 cells, rendered via a single buffered `wri
 | `--sample-only` | off | Skip training and generate from `--load` checkpoint |
 | `--dump-debug <dir>` | none | Dump initial weights, batch, step-0 grads, losses, LRs, and final weights for verification |
 
+Use debug artifacts only after a successful exit. If any artifact cannot be
+written, training stops and reports the path. The directory may contain an
+incomplete dump after an error.
+
 ---
 
 ## Evaluate a saved model
