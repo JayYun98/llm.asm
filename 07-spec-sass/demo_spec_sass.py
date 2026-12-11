@@ -608,7 +608,7 @@ def main() -> int:
     ap.add_argument("--model-dir", default="", help="Override HF model directory")
     ap.add_argument("--q4k-cache", default="", help="Override cached native Q4_K pack path")
     ap.add_argument("--bench-m", type=int, default=4096)
-    ap.add_argument("--bench-k", type=int, default=4096)
+    ap.add_argument("--bench-k", type=int, default=4096, help="Q4_K input width (positive multiple of 256)")
     ap.add_argument("--replicas", type=int, default=2048)
     ap.add_argument("--gen-steps", type=int, default=0, help="Decode benchmark steps (0 = model preset)")
     ap.add_argument("--live-steps", type=int, default=0, help="Concurrent Stage-1 live decode steps (0 = model preset)")
@@ -617,6 +617,8 @@ def main() -> int:
     ap.add_argument("--plain", action="store_true", help="Plain stdout (no Rich TTY panels)")
     ap.add_argument("--run-dir", default="", help="Optional output run directory")
     args = ap.parse_args()
+    if args.bench_k <= 0 or args.bench_k % 256:
+        ap.error("--bench-k must be a positive multiple of 256 for Q4_K")
     return run_demo(args)
 
 
