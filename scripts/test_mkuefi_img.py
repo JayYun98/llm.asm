@@ -3,6 +3,7 @@
 import io
 import os
 from pathlib import Path
+import stat
 import struct
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import mkuefi_img
 
 class ImageOutputTests(unittest.TestCase):
     def setUp(self):
+        self.addCleanup(os.umask, os.umask(0o022))
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
@@ -43,18 +45,22 @@ class ImageOutputTests(unittest.TestCase):
 
     def test_short_read_leaves_previous_image_and_no_partial_file(self):
         self.image.write_bytes(b"previous image")
+        self.image.chmod(0o600)
         paths = set(self.root.iterdir())
         real_open = open
 
         # The model header and first chunk are readable. Fail during the second
         # chunk, after the image already contains the boot files and first chunk.
         model_reads = 0
+        partial_modes = []
 
         def open_input(path, mode):
             nonlocal model_reads
             if path == str(self.model) and mode == "rb":
                 model_reads += 1
                 if model_reads == 3:
+                    partial_modes.extend(stat.S_IMODE(p.stat().st_mode)
+                                         for p in self.root.iterdir() if p not in paths)
                     return io.BytesIO()
             return real_open(path, mode)
 
@@ -62,10 +68,25 @@ class ImageOutputTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "short read"):
                 mkuefi_img.main()
         self.assertEqual(self.image.read_bytes(), b"previous image")
+        self.assertEqual(stat.S_IMODE(self.image.stat().st_mode), 0o600)
+        self.assertEqual(set(self.root.iterdir()), paths)
+        for mode in partial_modes:
+            self.assertEqual(mode & 0o077, 0, f"partial image had mode {mode:04o}")
+
+    def test_read_only_image_refused(self):
+        self.image.write_bytes(b"previous image")
+        self.image.chmod(0o444)
+        paths = set(self.root.iterdir())
+        result = subprocess.run([sys.executable, *self.argv], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("image destination is not writable", result.stderr)
+        self.assertEqual(self.image.read_bytes(), b"previous image")
+        self.assertEqual(stat.S_IMODE(self.image.stat().st_mode), 0o444)
         self.assertEqual(set(self.root.iterdir()), paths)
 
     def test_success_replaces_image_and_emits_both_model_chunks(self):
         self.image.write_bytes(b"previous image")
+        self.image.chmod(0o600)
         entries = set(self.root.iterdir())
         result = subprocess.run([sys.executable, *self.argv], capture_output=True, text=True, check=True)
         self.assertIn("2 chunk(s)", result.stdout)
@@ -91,6 +112,7 @@ class ImageOutputTests(unittest.TestCase):
                         f.seek(data + (lo - 2) * sectors_per_cluster * 512)
                         payloads[name] = f.read(size)
         self.assertEqual(b"".join(payloads[k] for k in sorted(payloads)), self.model.read_bytes())
+        self.assertEqual(stat.S_IMODE(self.image.stat().st_mode), 0o600)
         self.assertEqual(set(self.root.iterdir()), entries)
 
 
