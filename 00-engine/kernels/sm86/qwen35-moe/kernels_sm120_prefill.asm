@@ -5734,6 +5734,12 @@ KERNEL k_flash256_half_4w
     S_SHF_R_U32_I 192, R0, 5, CTRL_WAIT(15, 1) ; warp
     S_MOV_R 203, R0, CTRL_ALU(1)       ; tid
     S_LOP3_I R0, R0, 31, LOP3_AND, CTRL_ALU(1)  ; lane
+%ifdef PP_FLASH_ORDER
+    ; Reverse grid Y so low CTA IDs sweep the longest causal prefixes first.
+    S_IADD3_I R8, 200, -1, RZ, CTRL_ALU(6)
+    S_SHF_R_U32_I R8, R8, 6, CTRL_ALU(6)       ; ceil(B / 64) - 1
+    S_ISUB_R R2, R8, R2, CTRL_ALU(6)
+%endif
     S_IMAD_I 201, R2, 64, RZ, CTRL_ALU(2)      ; CTA's first query
     S_IMAD_I R2, R2, 4, 192, CTRL_ALU(4)       ; this warp's 16-query tile
     S_SHF_R_U32_I R4, R0, 2, CTRL_ALU(1)
