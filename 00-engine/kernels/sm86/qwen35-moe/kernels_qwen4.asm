@@ -694,6 +694,77 @@ KERNEL k_moe_gate_up_swiglu_iq4xs
     S_MOV_I             R29, F32_ZERO, CTRL_ALU(1)      ; acc_up
     S_MOV_I             R51, 0, CTRL_ALU(4)             ; k = 0
 
+%assign Q4_IQ_PIPELINE 0
+%ifdef SASS_SM120
+%ifdef PP_Q4_IQ
+    %assign Q4_IQ_PIPELINE 1
+%endif
+%endif
+%if Q4_IQ_PIPELINE
+    S_IADD3_I           R56, R48, 8, RZ, CTRL_ALU(1)    ; invariant qs lane offset
+    S_MOV_I             R15, 0x4b000000, CTRL_ALU(1)   ; exact scale conversion bias
+
+    ; Four slots per warp. Refill each slot for ib+4 after both FFMAs read x.
+    ; Each slot has its own LDG barrier (1..4); LDS uses 0 and 5.
+    %macro IQ4GU_LOAD 2
+        S_LDG_E         (57 + %1), R8,  (%2)*128, CTRL_WR(1 + %1, 2)
+        S_LDG_E_U8      (32 + %1), R52, (%2)*16,  CTRL_WR(1 + %1, 2)
+        S_LDG_E_U8      (36 + %1), R54, (%2)*16,  CTRL_WR(1 + %1, 2)
+    %endmacro
+
+.iq4gu_blk:
+    ; Keep the original 4-byte alignment. H0 is d; H1 holds scales_h.
+    S_LDG_E             R16, R4, 0, CTRL_WR(0, 2)
+    S_LDG_E             R17, R4, 4, CTRL_WR(0, 2)
+    S_LDG_E             R20, R6, 0, CTRL_WR(0, 2)
+    S_LDG_E             R21, R6, 4, CTRL_WR(0, 2)
+    S_IMAD_WIDE_U32_I   R52, R56, 1, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R54, R56, 1, R6, CTRL_ALU(3)
+    %assign _j 0
+    %rep 4
+        IQ4GU_LOAD _j, _j
+        %assign _j _j+1
+    %endrep
+    S_F16_TO_F32_H0     R18, R16, CTRL_WAIT(1, 1)
+    S_F16_TO_F32_H0     R19, R20, CTRL_ALU(1)
+
+    %assign _ib 0
+    %rep 8
+        %assign _j (_ib & 3)
+        S_NOP               CTRL_WAIT(2 << _j, 1)       ; x and both qs for this slot
+        ; Interleave nibble addressing and scale extraction. Shift the packed
+        ; header's bits 16+2*ib directly into bits 4:5 of the mantissa.
+        S_SHF_R_U32_I       (32 + _j), (32 + _j), 4, CTRL_ALU(1), PRED_P1
+        S_SHF_R_U32_I       (36 + _j), (36 + _j), 4, CTRL_ALU(1), PRED_P1
+        S_SHF_R_U32_I       R10, R16, 12+2*_ib, CTRL_ALU(1)
+        S_SHF_R_U32_I       R11, R20, 12+2*_ib, CTRL_ALU(2)
+        S_LOP3_I            R23, (32 + _j), 15, LOP3_AND, CTRL_ALU(1)
+        S_LOP3_I            R24, (36 + _j), 15, LOP3_AND, CTRL_ALU(1)
+        S_SHF_R_U32_I       R12, R17, 4*_ib, CTRL_ALU(1)
+        S_SHF_R_U32_I       R13, R21, 4*_ib, CTRL_ALU(2)
+        S_SHL_I             R23, R23, 2, CTRL_ALU(1)
+        S_SHL_I             R24, R24, 2, CTRL_ALU(1)
+        S_LOP3_3I           R25, R12, 15, R15, LOP3_AB_OR_C, CTRL_ALU(1)
+        S_LOP3_3I           R26, R13, 15, R15, LOP3_AB_OR_C, CTRL_ALU(2)
+        S_LDS               R30, R23, 0, CTRL_WR(0, 2)
+        S_LDS               R31, R24, 0, CTRL_WR(5, 2)
+        S_LOP3_3I           R25, R10, 0x30, R25, LOP3_AB_OR_C, CTRL_ALU(1)
+        S_LOP3_3I           R26, R11, 0x30, R26, LOP3_AB_OR_C, CTRL_ALU(4)
+        S_FADD_I            R25, R25, 0xcb000020, CTRL_ALU(1)
+        S_FADD_I            R26, R26, 0xcb000020, CTRL_ALU(3)
+        S_FMUL_R            R25, R25, R18, CTRL_ALU(1)
+        S_FMUL_R            R26, R26, R19, CTRL_ALU(3)
+        S_FMUL_R            R30, R30, R25, CTRL_WAIT(1, 1)
+        S_FMUL_R            R31, R31, R26, CTRL_WAIT(32, 3)
+        S_FFMA_R            R28, R30, (57 + _j), R28, CTRL_ALU(1)
+        S_FFMA_R            R29, R31, (57 + _j), R29, CTRL_ALU(1)
+        %if _ib < 4
+            IQ4GU_LOAD _j, _ib+4
+        %endif
+        %assign _ib _ib+1
+    %endrep
+    %unmacro IQ4GU_LOAD 2
+%else
 .iq4gu_blk:
     ; Load headers of Gate (R4) and Up (R6) super-blocks (136 B each)
     S_LDG_E_U16         R16, R4, 0, CTRL_WR(0, 1)       ; g_d (fp16)
@@ -782,6 +853,8 @@ KERNEL k_moe_gate_up_swiglu_iq4xs
         %endrep
         %assign _half _half+1
     %endrep
+%endif
+%undef Q4_IQ_PIPELINE
 
     S_IMAD_WIDE_U32_I   R4, R49, 1, R4, CTRL_ALU(1)     ; +136
     S_IMAD_WIDE_U32_I   R6, R49, 1, R6, CTRL_ALU(1)     ; +136
