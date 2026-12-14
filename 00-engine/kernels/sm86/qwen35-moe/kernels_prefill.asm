@@ -861,7 +861,10 @@ KERNEL k_moe_bucket_512
 %endmacro
 
 ; EMIT_PF_Q4K_DEQUANT_16_STORE: %1=0(lo)/1(hi), %2=wait_mask before R48..R51
-%macro EMIT_PF_Q4K_DEQUANT_16_STORE 2-3 0
+%macro EMIT_PF_Q4K_DEQUANT_16_STORE 2-4 0, 0
+%if %4
+    EMIT_PF_Q4K_STREAM_NIBBLES %1, %2
+%else
     S_LOP3_I            R12, R110, 2, LOP3_AND, CTRL_ALU(1)
     S_LOP3_I            R13, R110, 1, LOP3_AND, CTRL_ALU(6)
     S_ISETP_U32_I       CMP_NE, P2, R12, 0, CTRL_ALU(1)
@@ -905,15 +908,6 @@ KERNEL k_moe_bucket_512
     S_LOP3_3I           R5, R5, 0x000f000f, R114, LOP3_AB_OR_C, CTRL_ALU(1)
     S_LOP3_3I           R6, R6, 0x000f000f, R114, LOP3_AB_OR_C, CTRL_ALU(1)
     S_LOP3_3I           R7, R7, 0x000f000f, R114, LOP3_AB_OR_C, CTRL_ALU(1)
-
-    S_HADD2_R           R0, R0, R115, CTRL_ALU(1)
-    S_HADD2_R           R1, R1, R115, CTRL_ALU(1)
-    S_HADD2_R           R2, R2, R115, CTRL_ALU(1)
-    S_HADD2_R           R3, R3, R115, CTRL_ALU(1)
-    S_HADD2_R           R4, R4, R115, CTRL_ALU(1)
-    S_HADD2_R           R5, R5, R115, CTRL_ALU(1)
-    S_HADD2_R           R6, R6, R115, CTRL_ALU(1)
-    S_HADD2_R           R7, R7, R115, CTRL_ALU(1)
 %else
     S_LOP3_3I           R0, R0, 0x00f000f0, R116, LOP3_AB_OR_C, CTRL_ALU(1)
     S_LOP3_3I           R1, R1, 0x00f000f0, R116, LOP3_AB_OR_C, CTRL_ALU(1)
@@ -923,7 +917,19 @@ KERNEL k_moe_bucket_512
     S_LOP3_3I           R5, R5, 0x00f000f0, R116, LOP3_AB_OR_C, CTRL_ALU(1)
     S_LOP3_3I           R6, R6, 0x00f000f0, R116, LOP3_AB_OR_C, CTRL_ALU(1)
     S_LOP3_3I           R7, R7, 0x00f000f0, R116, LOP3_AB_OR_C, CTRL_ALU(1)
+%endif
+%endif
 
+%if %1 == 0
+    S_HADD2_R           R0, R0, R115, CTRL_ALU(1)
+    S_HADD2_R           R1, R1, R115, CTRL_ALU(1)
+    S_HADD2_R           R2, R2, R115, CTRL_ALU(1)
+    S_HADD2_R           R3, R3, R115, CTRL_ALU(1)
+    S_HADD2_R           R4, R4, R115, CTRL_ALU(1)
+    S_HADD2_R           R5, R5, R115, CTRL_ALU(1)
+    S_HADD2_R           R6, R6, R115, CTRL_ALU(1)
+    S_HADD2_R           R7, R7, R115, CTRL_ALU(1)
+%else
     S_HADD2_R           R0, R0, R117, CTRL_ALU(1)
     S_HADD2_R           R1, R1, R117, CTRL_ALU(1)
     S_HADD2_R           R2, R2, R117, CTRL_ALU(1)
@@ -934,6 +940,13 @@ KERNEL k_moe_bucket_512
     S_HADD2_R           R7, R7, R117, CTRL_ALU(1)
 %endif
 
+%if %4 && %1
+    ; The last high nibble read has retired. Advance qs while the
+    ; previous chunk finishes its FP16 arithmetic. P5 marks header steps.
+    S_IMAD_WIDE_U32_I   R106, R112, Q4K_BLOCK_BYTES, R106, CTRL_WAIT(WB120(2), 1), PRED_P5
+    S_IMAD_WIDE_U32_I   R108, R112, 48, R108, CTRL_ALU(1), PRED_P5
+    S_IMAD_WIDE_U32_I   R108, R112, 32, R108, CTRL_ALU(1), PRED_NP5
+%endif
     S_HFMA2_NEGC_R      R0, R14, R0, R15, CTRL_ALU(1)
     S_HFMA2_NEGC_R      R1, R14, R1, R15, CTRL_ALU(1)
     S_HFMA2_NEGC_R      R2, R14, R2, R15, CTRL_ALU(1)
@@ -943,6 +956,10 @@ KERNEL k_moe_bucket_512
     S_HFMA2_NEGC_R      R6, R14, R6, R15, CTRL_ALU(1)
     S_HFMA2_NEGC_R      R7, R14, R7, R15, CTRL_ALU(6)
 
+%if %4 && %1
+    ; Skip the next qs load on the final chunk, including split-K tails.
+    S_LDG_E_128         R48, R108, 0, CTRL_WR(0, 1), PRED_P4
+%endif
     S_STS_128           R100, %3, R0, CTRL_RD(5, 1)
     S_STS_128           R101, %3, R4, CTRL_RD(5, 2)
 %endmacro
