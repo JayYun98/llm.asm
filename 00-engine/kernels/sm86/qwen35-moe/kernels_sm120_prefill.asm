@@ -386,6 +386,56 @@ KERNEL k_swiglu_batch_f32
     S_MOV_I             R25, 0, CTRL_ALU(1)                 ; b_iter = 0..7
     S_MOV_I             R50, 1, CTRL_ALU(6)
 
+%ifdef PP_SPLIT_BURST
+    ; The native K-quant launches use exactly two splits. For complete
+    ; tiles, overlap four pairs of partial reads with residual loads.
+    ; Keep the scalar loop for tails, sigmoid and other split counts.
+    S_ISETP_U32_I       CMP_NE, P1, R38, 1, CTRL_YLD(13)
+    S_BRA               .%1_sk_lp, PRED_P1, CTRL_ALU(5)
+    S_BRA               .%1_sk_lp, PRED_P4, CTRL_ALU(5)
+    S_IADD3_I           R26, R22, 64, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_GT, P1, R26, R18, CTRL_YLD(13)
+    S_BRA               .%1_sk_lp, PRED_P1, CTRL_ALU(5)
+    S_IADD3_R           R26, R22, R20, RZ, CTRL_ALU(6)
+    S_IMAD_R            R30, R26, R16, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R28, R30, 4, R12, CTRL_ALU(6)
+
+.%1_sk_four:
+    S_NOP               CTRL_WAIT(4, 1)                    ; previous stores
+%assign _i 0
+%rep 4
+    S_LDG_E_128_STRONG_GPU (R52+4*_i), R46, (2048*_i), CTRL_WR(0, 1)
+    S_LDG_E_128_STRONG_GPU (R68+4*_i), R46, (16384+2048*_i), CTRL_WR(0, 1)
+%if _i > 0
+    S_IMAD_WIDE_U32_I   (R28+2*_i), R16, (32*_i), R28, CTRL_ALU(6)
+%endif
+    S_LDG_E_128         (R84+4*_i), (R28+2*_i), 0, CTRL_WR(1, 1), PRED_P5
+%assign _i _i + 1
+%endrep
+    S_NOP               CTRL_WAIT(3, 1)
+%assign _i 0
+%rep 16
+    S_FADD_R            (R52+_i), (R52+_i), (R68+_i), CTRL_ALU(1)
+%assign _i _i + 1
+%endrep
+%assign _i 0
+%rep 16
+    S_FADD_R            (R52+_i), (R52+_i), (R84+_i), CTRL_ALU(1), PRED_P5
+%assign _i _i + 1
+%endrep
+    S_IADD3_I           R25, R25, 4, RZ, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_LT, P1, R25, 8, CTRL_YLD(13)
+%assign _i 0
+%rep 4
+    S_STG_E_128         (R28+2*_i), 0, (R52+4*_i), CTRL_RD(2, 1)
+%assign _i _i + 1
+%endrep
+    S_IMAD_WIDE_U32_I   R46, R50, 8192, R46, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R28, R16, 128, R28, CTRL_WAIT(4, 6)
+    S_BRA               .%1_sk_four, PRED_P1, CTRL_ALU(5)
+    S_BRA               .%1_sk_done, PRED_PT, CTRL_ALU(5)
+%endif
+
 .%1_sk_lp:
     S_IADD3_R           R26, R22, R20, RZ, CTRL_ALU(6)      ; b_glob
     S_ISETP_U32_R       CMP_LT, P0, R26, R18, CTRL_YLD(13)
