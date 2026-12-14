@@ -2662,7 +2662,30 @@ KERNEL k_gemm_q5k_hmma_sm86
 ;     2B-aligned LDG.E.U16 (zero alignment restriction for 210B Q6_K blocks!).
 ;     grid = (M / 64, ceil(B / 64), 1), block = 128, regs = 128, shmem = 0x4000, smem_cfg = 17
 ; ============================================================================
+%ifdef SASS_SM120
+%ifdef PP_Q6K
+%define PF_Q6K_SCALED_ADDR
+%endif
+%endif
+
 %macro EMIT_PF_Q6K_LOAD 0
+%ifdef PF_Q6K_SCALED_ADDR
+    ; Q6_K step bits 2 and 0 select the 64B half and 32B stripe of ql.
+    S_LOP3_I            R26, R110, 3, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R20, R110, 1, LOP3_AND, CTRL_ALU(1)
+    S_LOP3_I            R22, R110, 7, LOP3_AND, CTRL_ALU(1)
+    S_SHL_I             R23, R113, 1, CTRL_ALU(1)
+    S_LOP3_I            R21, R110, 4, LOP3_AND, CTRL_ALU(2)
+    S_IMAD_I            R24, R20, 2, R113, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_EQ, P2, R26, 0, CTRL_ALU(1)
+    S_IMAD_I            R25, R22, 2, R113, CTRL_ALU(2)
+    S_IADD3_I           R23, R21, 16, R23, CTRL_ALU(2)      ; qh in units of 8B
+    S_IADD3_R           R24, R21, R24, RZ, CTRL_ALU(1)      ; ql in units of 16B
+    S_IADD3_I           R25, R25, 192, RZ, CTRL_ALU(2)      ; signed scale in bytes
+    S_IMAD_WIDE_U32_I   R120, R23, 8, R106, CTRL_ALU(2)
+    S_IMAD_WIDE_U32_I   R108, R24, 16, R106, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R122, R25, 1, R106, CTRL_ALU(4)
+%else
     ; Compute ql/qh/sc pointers for R110 (k_step) in current superblock R106:107
     S_LOP3_I            R20, R110, 7, LOP3_AND, CTRL_ALU(6) ; step_in_sb (0..7)
     S_SHF_R_U32_I       R21, R20, 2, CTRL_ALU(1)            ; n_half (0..1)
@@ -2680,6 +2703,7 @@ KERNEL k_gemm_q5k_hmma_sm86
     S_IADD3_R           R24, R24, R113, RZ, CTRL_ALU(6)
     S_IADD3_I           R24, R24, 192, RZ, CTRL_ALU(6)      ; sc_off
     S_IMAD_WIDE_U32_I   R122, R24, 1, R106, CTRL_ALU(6)     ; sc_ptr
+%endif
 
     S_LDG_E_U16         R48, R108, 0,  CTRL_WR(0, 1)
     S_LDG_E_U16         R49, R108, 2,  CTRL_WR(0, 1)
@@ -2689,6 +2713,15 @@ KERNEL k_gemm_q5k_hmma_sm86
     S_LDG_E_U16         R53, R108, 10, CTRL_WR(0, 1)
     S_LDG_E_U16         R54, R108, 12, CTRL_WR(0, 1)
     S_LDG_E_U16         R55, R108, 14, CTRL_WR(0, 1)
+%ifdef PF_Q6K_SCALED_ADDR
+    ; Each group of four BK32 steps shares its high bits. R56:R63
+    ; survive both HMMA and dequant; each split starts at step zero.
+    %assign %%i 0
+    %rep 8
+        S_LDG_E_U16     R56+%%i, R120, 2*%%i, CTRL_WR(0, 1), PRED_P2
+        %assign %%i %%i+1
+    %endrep
+%else
     S_LDG_E_U16         R56, R120, 0,  CTRL_WR(0, 1)
     S_LDG_E_U16         R57, R120, 2,  CTRL_WR(0, 1)
     S_LDG_E_U16         R58, R120, 4,  CTRL_WR(0, 1)
@@ -2697,6 +2730,7 @@ KERNEL k_gemm_q5k_hmma_sm86
     S_LDG_E_U16         R61, R120, 10, CTRL_WR(0, 1)
     S_LDG_E_U16         R62, R120, 12, CTRL_WR(0, 1)
     S_LDG_E_U16         R63, R120, 14, CTRL_WR(0, 1)
+%endif
     S_LDG_E_S8          R116, R122, 0,  CTRL_WR(1, 1)
     S_LDG_E_U16         R117, R106, 208, CTRL_WR(1, 1)
 %endmacro
@@ -2754,6 +2788,18 @@ KERNEL k_gemm_q5k_hmma_sm86
     S_F32_TO_F16_PACK   R14, R14, R14, CTRL_ALU(1)
 
     ; Unpack 16 u8 q6 -> 8 FP16x2 -> (q6 - 32) * d_sc
+%ifdef PF_Q6K_SCALED_ADDR
+    ; Byte 5 is 0x64 from R114: form the FP16 bias in the permutation.
+    S_PRMT_I            R0, R48, 0x5150, R114, CTRL_ALU(1)
+    S_PRMT_I            R1, R48, 0x5352, R114, CTRL_ALU(1)
+    S_PRMT_I            R2, R49, 0x5150, R114, CTRL_ALU(1)
+    S_PRMT_I            R3, R49, 0x5352, R114, CTRL_ALU(1)
+    S_PRMT_I            R4, R50, 0x5150, R114, CTRL_ALU(1)
+    S_PRMT_I            R5, R50, 0x5352, R114, CTRL_ALU(1)
+    S_PRMT_I            R6, R51, 0x5150, R114, CTRL_ALU(1)
+    S_PRMT_I            R7, R51, 0x5352, R114, CTRL_ALU(4)
+
+%else
     S_PRMT_I            R0, R48, 0x4140, RZ, CTRL_ALU(1)
     S_PRMT_I            R1, R48, 0x4342, RZ, CTRL_ALU(1)
     S_PRMT_I            R2, R49, 0x4140, RZ, CTRL_ALU(1)
@@ -2772,6 +2818,7 @@ KERNEL k_gemm_q5k_hmma_sm86
     S_LOP3_R            R6, R6, R114, LOP3_OR, CTRL_ALU(1)
     S_LOP3_R            R7, R7, R114, LOP3_OR, CTRL_ALU(4)
 
+%endif
     S_HADD2_R           R0, R0, R115, CTRL_ALU(1)
     S_HADD2_R           R1, R1, R115, CTRL_ALU(1)
     S_HADD2_R           R2, R2, R115, CTRL_ALU(1)
