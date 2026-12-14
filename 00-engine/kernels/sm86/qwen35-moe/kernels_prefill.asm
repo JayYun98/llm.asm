@@ -948,8 +948,78 @@ KERNEL k_moe_bucket_512
 %endmacro
 
 ; EMIT_PF_Q5K_DEQUANT_16_STORE: %1=0(lo)/1(hi), %2=wait_mask before R48..R55
-; Bit 0 of each byte in R52..R55 holds the 5th bit; advances R52..R55 >>= 1 after extraction!
-%macro EMIT_PF_Q5K_DEQUANT_16_STORE 2-3 0
+; Bit 0 of each byte in qh holds the fifth bit. Packed GEMMs stream qh in R120..R123; others use R52..R55.
+%macro EMIT_PF_Q5K_DEQUANT_16_STORE 2-4 0, 0
+%if %4
+    ; R58:R59 and R60:R61 hold eight scale/min bytes, consumed in pairs.
+%if %1 == 0
+    S_LOP3_3I           R14, R58, 0x00ff, R118, LOP3_AB_OR_C, CTRL_ALU(1)
+    S_LOP3_3I           R15, R60, 0x00ff, R118, LOP3_AB_OR_C, CTRL_ALU(1)
+%else
+    S_LOP3_3I           R14, R58, 0xff00, R119, LOP3_AB_OR_C, CTRL_ALU(1)
+    S_LOP3_3I           R15, R60, 0xff00, R119, LOP3_AB_OR_C, CTRL_ALU(1)
+    S_PRMT_I            R58, R58, 0x5432, R59, CTRL_ALU(1)
+    S_PRMT_I            R60, R60, 0x5432, R61, CTRL_ALU(1)
+    S_SHF_R_U32_I       R59, R59, 16, CTRL_ALU(1)
+    S_SHF_R_U32_I       R61, R61, 16, CTRL_ALU(1)
+%endif
+    ; Build the two bytes of each half before PRMT: [0x64, q] or [0x54 | qh, qs & 0xf0].
+    %assign %%wait %2
+    %assign %%i 0
+    %rep 4
+%if %1 == 0
+        S_LOP3_I        R8+%%i, R120+%%i, 0x01010101, LOP3_AND, CTRL_WAIT(%%wait, 1)
+%else
+        S_LOP3_3I       R8+%%i, R120+%%i, 0x01010101, R116, LOP3_AB_OR_C, CTRL_ALU(1)
+%endif
+        %assign %%wait 0
+        %assign %%i %%i+1
+    %endrep
+%if %1 == 0
+    S_FADD_I            R14, R14, F32_NEG_MAGIC_B0, CTRL_ALU(1)
+    S_FADD_I            R15, R15, F32_NEG_MAGIC_B0, CTRL_ALU(1)
+%else
+    S_FADD_I            R14, R14, F32_NEG_MAGIC_B1, CTRL_ALU(1)
+    S_FADD_I            R15, R15, F32_NEG_MAGIC_B1, CTRL_ALU(1)
+%endif
+    %assign %%i 0
+    %rep 4
+%if %1 == 0
+        S_LOP3_I        R16+%%i, R48+%%i, 0x0f0f0f0f, LOP3_AND, CTRL_ALU(1)
+%else
+        S_LOP3_I        R16+%%i, R48+%%i, 0xf0f0f0f0, LOP3_AND, CTRL_ALU(1)
+%endif
+        %assign %%i %%i+1
+    %endrep
+    S_FMUL_R            R14, R56, R14, CTRL_ALU(1)
+    S_FMUL_R            R15, R57, R15, CTRL_ALU(1)
+    %assign %%i 0
+    %rep 4
+        S_SHF_R_U32_I   R120+%%i, R120+%%i, 1, CTRL_ALU(1)
+        %assign %%i %%i+1
+    %endrep
+%if %1 == 0
+    %assign %%i 0
+    %rep 4
+        S_IMAD_I        R8+%%i, R8+%%i, 16, R16+%%i, CTRL_ALU(1)
+        %assign %%i %%i+1
+    %endrep
+%endif
+    S_F32_TO_F16_PACK   R14, R14, R14, CTRL_ALU(1)
+    S_F32_TO_F16_PACK   R15, R15, R15, CTRL_ALU(1)
+
+    %assign %%i 0
+    %rep 4
+%if %1 == 0
+        S_PRMT_I        2*%%i,   R8+%%i, 0x5150, R114, CTRL_ALU(1)
+        S_PRMT_I        2*%%i+1, R8+%%i, 0x5352, R114, CTRL_ALU(1)
+%else
+        S_PRMT_I        2*%%i,   R16+%%i, 0x5140, R8+%%i, CTRL_ALU(1)
+        S_PRMT_I        2*%%i+1, R16+%%i, 0x7362, R8+%%i, CTRL_ALU(1)
+%endif
+        %assign %%i %%i+1
+    %endrep
+%else
     S_LOP3_I            R12, R110, 2, LOP3_AND, CTRL_ALU(1)
     S_LOP3_I            R13, R110, 1, LOP3_AND, CTRL_ALU(6)
     S_ISETP_U32_I       CMP_NE, P2, R12, 0, CTRL_ALU(1)
@@ -962,11 +1032,14 @@ KERNEL k_moe_bucket_512
 %if %1 == 0
     S_LOP3_3I           R14, R14, 0x00ff, R118, LOP3_AB_OR_C, CTRL_ALU(1)
     S_LOP3_3I           R15, R15, 0x00ff, R118, LOP3_AB_OR_C, CTRL_ALU(4)
-    S_FADD_I            R14, R14, F32_NEG_MAGIC_B0, CTRL_ALU(1)
-    S_FADD_I            R15, R15, F32_NEG_MAGIC_B0, CTRL_ALU(4)
 %else
     S_LOP3_3I           R14, R14, 0xff00, R119, LOP3_AB_OR_C, CTRL_ALU(1)
     S_LOP3_3I           R15, R15, 0xff00, R119, LOP3_AB_OR_C, CTRL_ALU(4)
+%endif
+%if %1 == 0
+    S_FADD_I            R14, R14, F32_NEG_MAGIC_B0, CTRL_ALU(1)
+    S_FADD_I            R15, R15, F32_NEG_MAGIC_B0, CTRL_ALU(4)
+%else
     S_FADD_I            R14, R14, F32_NEG_MAGIC_B1, CTRL_ALU(1)
     S_FADD_I            R15, R15, F32_NEG_MAGIC_B1, CTRL_ALU(4)
 %endif
@@ -1039,14 +1112,6 @@ KERNEL k_moe_bucket_512
     S_LOP3_R            R6, R6, R22, LOP3_OR, CTRL_ALU(1)
     S_LOP3_R            R7, R7, R23, LOP3_OR, CTRL_ALU(1)
 
-    S_HADD2_R           R0, R0, R115, CTRL_ALU(1)
-    S_HADD2_R           R1, R1, R115, CTRL_ALU(1)
-    S_HADD2_R           R2, R2, R115, CTRL_ALU(1)
-    S_HADD2_R           R3, R3, R115, CTRL_ALU(1)
-    S_HADD2_R           R4, R4, R115, CTRL_ALU(1)
-    S_HADD2_R           R5, R5, R115, CTRL_ALU(1)
-    S_HADD2_R           R6, R6, R115, CTRL_ALU(1)
-    S_HADD2_R           R7, R7, R115, CTRL_ALU(1)
 %else
     S_LOP3_3I           R0, R0, 0x00f000f0, R116, LOP3_AB_OR_C, CTRL_ALU(1)
     S_LOP3_3I           R1, R1, 0x00f000f0, R116, LOP3_AB_OR_C, CTRL_ALU(1)
@@ -1066,6 +1131,19 @@ KERNEL k_moe_bucket_512
     S_LOP3_R            R6, R6, R22, LOP3_OR, CTRL_ALU(1)
     S_LOP3_R            R7, R7, R23, LOP3_OR, CTRL_ALU(1)
 
+%endif
+%endif
+
+%if %1 == 0
+    S_HADD2_R           R0, R0, R115, CTRL_ALU(1)
+    S_HADD2_R           R1, R1, R115, CTRL_ALU(1)
+    S_HADD2_R           R2, R2, R115, CTRL_ALU(1)
+    S_HADD2_R           R3, R3, R115, CTRL_ALU(1)
+    S_HADD2_R           R4, R4, R115, CTRL_ALU(1)
+    S_HADD2_R           R5, R5, R115, CTRL_ALU(1)
+    S_HADD2_R           R6, R6, R115, CTRL_ALU(1)
+    S_HADD2_R           R7, R7, R115, CTRL_ALU(1)
+%else
     S_HADD2_R           R0, R0, R117, CTRL_ALU(1)
     S_HADD2_R           R1, R1, R117, CTRL_ALU(1)
     S_HADD2_R           R2, R2, R117, CTRL_ALU(1)
@@ -2572,10 +2650,36 @@ KERNEL k_q8_planar
 ;     Reuses EMIT_PF_Q4K_UNPACK_HDR + EMIT_PF_Q5K_DEQUANT_16_STORE (16B aligned).
 ;     grid = (M / 64, ceil(B / 64), 1), block = 128, regs = 128, shmem = 0x4000, smem_cfg = 17
 ; ============================================================================
+%assign PF_Q5K_PACKED 0
+%ifdef SASS_SM120
+%ifdef PP_Q5K
+    %assign PF_Q5K_PACKED 1
+%endif
+%endif
+
+; At superblock boundaries qh is 32 bytes before this lane's qs.
+; Fetch it with the header and keep R120:R123 live for all four pairs.
+%macro EMIT_PF_Q5K_PREFETCH 0-1 PRED_PT
+    S_LDG_E_128         R52, R106, 0, CTRL_WR(1, 1), %1
+    S_LDG_E_128         R120, R108, -32, CTRL_WR(1, 1), %1
+%endmacro
+
+; Advance the chunk before unpacking the high half, so the loop
+; predicates can be computed while the packed X stores are pending.
+%macro EMIT_PF_Q5K_HIGH_STAGE 0
+    S_LOP3_I            R12, R110, 3, LOP3_AND, CTRL_ALU(1)
+    S_IADD3_I           R110, R110, 1, RZ, CTRL_ALU(1)
+    EMIT_PF_Q5K_DEQUANT_16_STORE 1, 0, 0x2000, 1
+    S_ISETP_U32_R       CMP_LT, P4, R110, R111, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_EQ, P5, R12, 3, CTRL_ALU(1)
+%endmacro
+
 KERNEL k_gemm_q5k_hmma_sm86
     EMIT_PF_GEMM_64x64_SETUP
 
+%if !PF_Q5K_PACKED
     S_ISETP_U32_I       CMP_NE, P6, R14, 0, CTRL_ALU(1)     ; P6 = (half != 0) (PERSISTENT!)
+%endif
     S_SHL_I             R20, R14, 4, CTRL_ALU(6)
     S_IADD3_I           R20, R20, 48, RZ, CTRL_ALU(6)       ; 48 + half * 16
     S_IMAD_WIDE_U32_I   R108, R20, 1, R106, CTRL_ALU(1)     ; g_qs_ptr
@@ -2583,13 +2687,21 @@ KERNEL k_gemm_q5k_hmma_sm86
     S_MOV_I             R110, 0, CTRL_ALU(1)                ; k_chunk = 0
     S_MOV_I             R114, 0x64006400, CTRL_ALU(1)       ; +1024h2
     S_MOV_I             R115, 0xe400e400, CTRL_ALU(1)       ; -1024h2
+%if PF_Q5K_PACKED
+    S_MOV_I             R116, 0x54545454, CTRL_ALU(1)
+%else
     S_MOV_I             R116, 0x54005400, CTRL_ALU(1)       ; +64h2
+%endif
     S_MOV_I             R117, 0xd400d400, CTRL_ALU(1)       ; -64h2
     S_MOV_I             R118, F32_MAGIC_B0, CTRL_ALU(1)
     S_MOV_I             R119, F32_MAGIC_B1, CTRL_ALU(6)
 
     ; --- Prologue: super-block 0 hdr + chunk 0 qs + X_lo -> Stage 0 ---
+%if PF_Q5K_PACKED
+    EMIT_PF_Q5K_PREFETCH
+%else
     S_LDG_E_128         R52, R106, 0,  CTRL_WR(1, 1)
+%endif
     S_LDG_E_128         R48, R108, 0,  CTRL_WR(0, 1)
     S_LDG_E_128         R32, R104, 0,  CTRL_WR(4, 1), PRED_P0
     S_LDG_E_128         R36, R104, 16, CTRL_WR(4, 1), PRED_P0
@@ -2597,9 +2709,11 @@ KERNEL k_gemm_q5k_hmma_sm86
     S_LDG_E_128         R44, R104, 48, CTRL_WR(4, 2), PRED_P0
 
     EMIT_PF_Q4K_UNPACK_HDR 2
+%if !PF_Q5K_PACKED
     S_LDG_E_128         R52, R106, 16, CTRL_WR(1, 1), PRED_NP6
     S_LDG_E_128         R52, R106, 32, CTRL_WR(1, 1), PRED_P6
-    EMIT_PF_Q5K_DEQUANT_16_STORE 0, 3
+%endif
+    EMIT_PF_Q5K_DEQUANT_16_STORE 0, 3, 0, PF_Q5K_PACKED
     EMIT_PF_PACK_STORE_X16 16
 
     S_IMAD_WIDE_U32_I   R104, R112, 128, R104, CTRL_WAIT(32, 1)
@@ -2613,24 +2727,36 @@ KERNEL k_gemm_q5k_hmma_sm86
     S_LDG_E_128         R44, R104, 48, CTRL_WR(4, 2), PRED_P0
 
     EMIT_PF_HMMA_64x64_BK32_DB 0
+%if PF_Q5K_PACKED
+    EMIT_PF_Q5K_HIGH_STAGE
+%else
     EMIT_PF_Q5K_DEQUANT_16_STORE 1, 0, 0x2000
+%endif
     EMIT_PF_PACK_STORE_X16 16, 0x2000
 
     S_IMAD_WIDE_U32_I   R104, R112, 128, R104, CTRL_WAIT(32, 1)
     S_BAR_SYNC          CTRL_ALU(6)
 
-    ; Phase B: Compute Stage 1 (16 HMMAs), prefetch next chunk -> Stage 0
+%if !PF_Q5K_PACKED
     S_IADD3_I           R110, R110, 1, RZ, CTRL_ALU(6)
     S_ISETP_U32_R       CMP_LT, P4, R110, R111, CTRL_YLD(13)
+%endif
     S_BRA               .q5g_no_pf, PRED_NP4, CTRL_ALU(5)
 
+%if !PF_Q5K_PACKED
     S_LOP3_I            R0, R110, 3, LOP3_AND, CTRL_ALU(6)
     S_ISETP_U32_I       CMP_EQ, P5, R0, 0, CTRL_YLD(13)
+%endif
+
     S_IMAD_WIDE_U32_I   R106, R112, Q5K_BLOCK_BYTES, R106, CTRL_ALU(1), PRED_P5
     S_IMAD_WIDE_U32_I   R108, R112, 80, R108, CTRL_ALU(1), PRED_P5
     S_IMAD_WIDE_U32_I   R108, R112, 32, R108, CTRL_ALU(6), PRED_NP5
 
+%if PF_Q5K_PACKED
+    EMIT_PF_Q5K_PREFETCH PRED_P5
+%else
     S_LDG_E_128         R52, R106, 0,  CTRL_WR(1, 1), PRED_P5
+%endif
     S_LDG_E_128         R48, R108, 0,  CTRL_WR(0, 1)
     S_LDG_E_128         R32, R104, 0,  CTRL_WR(4, 1), PRED_P0
     S_LDG_E_128         R36, R104, 16, CTRL_WR(4, 1), PRED_P0
@@ -2643,10 +2769,12 @@ KERNEL k_gemm_q5k_hmma_sm86
 
     S_BRA               .q5g_same_sb, PRED_NP5, CTRL_ALU(5)
     EMIT_PF_Q4K_UNPACK_HDR 2
+%if !PF_Q5K_PACKED
     S_LDG_E_128         R52, R106, 16, CTRL_WR(1, 1), PRED_NP6
     S_LDG_E_128         R52, R106, 32, CTRL_WR(1, 1), PRED_P6
+%endif
 .q5g_same_sb:
-    EMIT_PF_Q5K_DEQUANT_16_STORE 0, 3
+    EMIT_PF_Q5K_DEQUANT_16_STORE 0, 3, 0, PF_Q5K_PACKED
     EMIT_PF_PACK_STORE_X16 16
 
     S_IMAD_WIDE_U32_I   R104, R112, 128, R104, CTRL_WAIT(32, 1)
