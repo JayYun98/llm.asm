@@ -1263,6 +1263,41 @@ mtp_emit_restore_snap:
 
 ; ============================================================================
 ; Run MTP blk.40 on (R_in_va, tok_ids_host[0..n-1]) at KV position kv_pos.
+%ifdef SASS_SM120
+%ifdef PP_Q4_MTP
+extern k_mtp_eh_q5k
+; Only a single token shares one embedding across the four HC rows.
+; Keep the pack + generic dispatcher for other GGUFs and multi-token sync.
+%macro MTP_DIRECT_EH 1
+    cmp qword [batch],1
+    jne %%fallback
+    cmp qword [dim],2048
+    jne %%fallback
+    mov rdx,[mtp_eh_t]
+    cmp dword [rdx+tensor.type],13
+    jne %%fallback
+    cmp dword [rdx+tensor.k],4096
+    jne %%fallback
+    cmp dword [rdx+tensor.n],2048
+    jne %%fallback
+    WEIGHT_VA 0x00,rdx
+    ARG64_AT 0x08,[sx_norm]
+    ARG64_AT 0x10,[sR]
+    mov dword [args+0x18],2048
+    mov dword [args+0x1c],4096
+    mov eax,[rdx+tensor.row]
+    mov [args+0x20],eax
+    mov dword [args+0x24],0
+    ARG64_AT 0x28,[sR_norm]
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    OP_EX k_mtp_eh_q5k,512,128,64,1024
+    jmp %1
+%%fallback:
+%endmacro
+%endif
+%endif
+
 ; RDI=R_in_va, RSI=tok_ids_host, EDX=n (1..MTP_CHUNK), RCX=kv_pos, R8D=want_draft (0/1).
 ; Output: sR holds updated [n, 4*dim]; if want_draft!=0, returns EAX = drafted token ID.
 ; ============================================================================
@@ -1315,6 +1350,9 @@ mtp_run_block40:
     call emit_hc_norm4
 
     ; 4. Pack [sx_norm | sR_norm[c]] -> s_mtp_eh [n*4, 2*dim]
+%ifmacro MTP_DIRECT_EH 1
+    MTP_DIRECT_EH .eh_ready
+%endif
     ARG64_AT 0x00,[sx_norm]
     ARG64_AT 0x08,[sR_norm]
     ARG64_AT 0x10,[s_mtp_eh]
@@ -1340,6 +1378,9 @@ mtp_run_block40:
     call emit_fast_gemv
     mov [batch],r14
 
+%ifmacro MTP_DIRECT_EH 1
+.eh_ready:
+%endif
     ; 6. Run blk.40 (QSA + MoE + HC) via emit_one_layer!
     mov r12,[nlayer]                ; 40
     mov rax,r12
@@ -1545,6 +1586,9 @@ build_mtp_draft_graphs:
     mov rsi,[mtp_hnorm_t]
     mov rdx,[sR_norm]
     call emit_hc_norm4
+%ifmacro MTP_DIRECT_EH 1
+    MTP_DIRECT_EH .draft_eh_ready
+%endif
     ARG64_AT 0x00,[sx_norm]
     ARG64_AT 0x08,[sR_norm]
     ARG64_AT 0x10,[s_mtp_eh]
@@ -1564,6 +1608,9 @@ build_mtp_draft_graphs:
     xor r9d,r9d
     call emit_fast_gemv
     mov qword [batch],1
+%ifmacro MTP_DIRECT_EH 1
+.draft_eh_ready:
+%endif
     mov r12,[nlayer]
     mov rax,r12
     imul rax,320

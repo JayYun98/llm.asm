@@ -1339,7 +1339,9 @@ GEMV_Q8_BN k_gemv_q8_b2, 2
 ;     c0[0x160] u64 w_va, c0[0x168] u64 x_va, c0[0x170] u64 y_va
 ;     c0[0x178] u32 M, c0[0x17c] u32 K (mult of 256), c0[0x180] u32 row_stride, c0[0x184] u32 flags
 ; ============================================================================
-%macro GEMV_Q5K_BN 2
+; Third argument: Qwen4 one-token EH projection. The four inputs share
+; the first 2048 elements; c0[0x188] points at four 2048-wide hidden rows.
+%macro GEMV_Q5K_BN 2-3 0
 KERNEL %1
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
@@ -1386,11 +1388,21 @@ KERNEL %1
     S_SHL_I             R12, R12, 4, CTRL_ALU(6)
     S_IMAD_I            R5, R5, 256, R12, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R8, R5, 1, R8, CTRL_ALU(6)      ; x0
+%if %3
+    ; Keep the lane offset. R54:R55 takes over from x0 after block 7.
+    S_MOV_C0            R54, 0x188, CTRL_ALU(1)
+    S_MOV_C0            R55, 0x18c, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R54, R5, 1, R54, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R48, R28, 8192, R54, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R50, R28, 8192, R48, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R52, R28, 8192, R50, CTRL_ALU(2)
+%else
     S_SHL_I             R5, R3, 2, CTRL_ALU(6)          ; K * 4
     S_IMAD_WIDE_U32_I   R48, R5, 1, R8,  CTRL_ALU(6)    ; x1
 %if %2 == 4
     S_IMAD_WIDE_U32_I   R50, R5, 1, R48, CTRL_ALU(6)    ; x2
     S_IMAD_WIDE_U32_I   R52, R5, 1, R50, CTRL_ALU(2)    ; x3
+%endif
 %endif
 
     S_SHF_R_U32_I       R3, R3, 8, CTRL_ALU(1)          ; n_blocks = K / 256
@@ -1485,6 +1497,11 @@ KERNEL %1
     S_FFMA_R            R38, R58, R38, R59, CTRL_ALU(1)
     S_FFMA_R            R39, R58, R39, R59, CTRL_ALU(4)
 
+%if %3
+    ; R3 already counts the remaining blocks. P2 is the switch point.
+    S_ISETP_U32_I       CMP_EQ, P2, R3, 8, CTRL_ALU(1)
+    S_ISETP_U32_I       CMP_GE, P3, R3, 8, CTRL_ALU(1)
+%endif
     ; Token 0 dot product (wait bar 3 & 4 = mask 24)
     S_FFMA_R            R44, R32, R16, R44, CTRL_WAIT(24, 4)
     S_FFMA_R            R44, R33, R17, R44, CTRL_ALU(4)
@@ -1495,6 +1512,16 @@ KERNEL %1
     S_FFMA_R            R44, R38, R22, R44, CTRL_ALU(4)
     S_FFMA_R            R44, R39, R23, R44, CTRL_ALU(4)
 
+%if %3
+    ; All four lane accumulators are identical at the midpoint. Copy
+    ; before any hidden-state FFMA, preserving the original summation.
+    S_MOV_R             R8, R54, CTRL_ALU(1), PRED_P2
+    S_MOV_R             R9, R55, CTRL_ALU(1), PRED_P2
+    S_MOV_R             R45, R44, CTRL_ALU(1), PRED_P2
+    S_MOV_R             R46, R44, CTRL_ALU(1), PRED_P2
+    S_MOV_R             R47, R44, CTRL_ALU(1), PRED_P2
+    S_BRA               %%lp, PRED_P3, CTRL_ALU(5)
+%endif
     ; Token 1
     S_LDG_E_128         R16, R48, 0,   CTRL_WR_RD_WAIT(3, 0, 0, 1)
     S_LDG_E_128         R20, R48, 128, CTRL_WR_RD_WAIT(4, 0, 0, 2)
@@ -1600,6 +1627,11 @@ KERNEL %1
 
 GEMV_Q5K_BN k_gemv_q5k_b4, 4
 GEMV_Q5K_BN k_gemv_q5k_b2, 2
+%ifdef SASS_SM120
+%ifdef PP_Q4_MTP
+GEMV_Q5K_BN k_mtp_eh_q5k, 4, 1
+%endif
+%endif
 
 ; ============================================================================
 ; 16. k_gemv_q6k_b4
