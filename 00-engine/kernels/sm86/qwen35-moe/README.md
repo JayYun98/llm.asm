@@ -66,6 +66,30 @@ on an RTX 5060 Ti. The default build still uses C2 for the entire partial batch.
 Run `make test-wy-tail` with NumPy and nvdisasm to check the assembled kernels
 against the reference recurrence and verify the paired gate projection without a GPU.
 
+## Optional GPU top-2 sampling
+
+Build with `make SASS_DEFINES=-DRESIDENT_TOP2`. For CLI generation only, with
+top-k 2, top-p 1, repeat penalty 1 and temperatures from 2^-12 through
+2^12, two GPU passes replace decode argmax and also sample the first
+prompt logits. The device keeps the two best finite logits in host heap
+order, advances xorshift64* and writes only the selected ID to host memory.
+
+The draw uses the high 24 random bits and FP32 exponential. Within 2^-17
+of the cumulative mass boundary, the device returns a retry marker without
+advancing its state. The original FP64 host sampler then handles that draw
+and restores the advanced state to the device. Other distributions, the
+serving ABI and failed scratch allocation use the original path.
+
+`make test-resident-top2` exercises both assembled passes with NumPy and
+nvdisasm. For a model comparison, add `-DRESIDENT_TRACE` to the enabled
+build to report the first completed device draw on stderr. Compare stdout
+with a default build using identical arguments, for example:
+
+```sh
+build/qwen35 -m "$MODEL" --ple-gguf "$PLE" --gpu "$GPU" --no-mtp --kv-fp16 \
+  --max-seq 4096 --token 42 -n 2048 --temp 0.7 --top-k 2 --top-p 1 --seed 42
+```
+
 ## Diagnostics
 
 ```sh

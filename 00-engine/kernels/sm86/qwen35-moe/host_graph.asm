@@ -6599,6 +6599,11 @@ emit_head_argmax:
 %endif
 
 emit_argmax:
+%ifdef RESIDENT_TOP2
+    cmp qword [resident_pairs],0
+    jne emit_resident_top2
+%endif
+emit_greedy_argmax:
 %ifdef SASS_SM120
     mov rdi,[ctrl]
     add rdi,0x300c
@@ -6839,7 +6844,8 @@ greedy_head:
     call emit_head_argmax
 %else
     call project_head
-    call emit_argmax
+    ; Always write state_va+12 here, even if the decode graph samples.
+    call emit_greedy_argmax
 %endif
     call flush_graph
 %ifdef SASS_SM120
