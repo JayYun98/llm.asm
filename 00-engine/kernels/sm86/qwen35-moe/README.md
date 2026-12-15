@@ -69,12 +69,14 @@ against the reference recurrence and verify the paired gate projection without a
 ## Two-row Q6_K projection (SM86/89)
 
 Build with `-DQ4_BATCH_HEAD` to assemble `k_gemm_q6_k_q8_1_b2`.
-It uses the Q6_K matvec parameter layout. Pass two contiguous Q8_1
-activation rows and their scales, a shared Q6_K matrix, and space for
-two contiguous FP32 result rows. The input width must be divisible by
-256. This adds the kernel only; single-request dispatch is unchanged.
+It uses the Q6_K matvec parameter layout with flags set to zero.
+Pass two contiguous Q8_1 activation rows and their scales, a shared Q6_K
+matrix, and space for two contiguous FP32 result rows. The input width
+must be divisible by 256. This adds the kernel only; single-request
+dispatch is unchanged.
 
-Compare both rows bit for bit against separate matvec launches:
+Check the output bounds and compare both rows bit for bit against separate
+matvec launches, including a zero input in either slot:
 
 ```sh
 make BUILD=pair SASS_DEFINES="-DQ4_MIXED -DQ4_BATCH_HEAD" verify
