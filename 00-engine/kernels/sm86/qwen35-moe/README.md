@@ -129,3 +129,59 @@ For hardware verification, send the same greedy BEGIN twice in one process,
 consuming NEXT through END each time. Check the second READY for a full hit
 and compare every TOKEN frame with a stock cold run using identical MTP,
 context and prefill options.
+
+## Continuous batching for Qwen4
+
+Build with `make BUILD=dual SASS_DEFINES=-DQ4_MIXED`. Use
+`--slot-stream --no-think` with a generation cap `-n`. This mode disables
+MTP and requires greedy decoding. A trusted parent drives two private
+histories sharing one model. Each round can advance a prefill chunk
+and one decode token. Two decode rows share a submission on SM86/89.
+The layers still run in sequence and reuse the same scratch space.
+
+Write little-endian u32 triples (operation, slot 0/1, payload length).
+BEGIN (1) admits a free slot with UTF-8 prompt bytes. STEP (2) advances
+all live slots. CANCEL (3) releases one. Only BEGIN takes a payload.
+Keep prompt plus generation within max-seq. A malformed stream is fatal.
+Read (slot, token ID) u32 pairs through (0xffffffff, live mask) at startup
+and after every command. Drain each reply before sending another command.
+Close stdin to exit.
+
+Run `make test-slots` for the CPU fixture. For real weights run
+`python3 tests/test_slot_stream.py dual/qwen35 -m "$MODEL" --ple-gguf "$PLE" --gpu 0 --no-think --kv-fp16`.
+
+Add `-DQ4_HTTP` to enable a piece stream with per-request limits for
+a local serving process. No HTTP server is required to use the protocol.
+
+The parent supplies `--slot-http --no-think`. The separate `--slot-stream` protocol still returns token IDs.
+Slot HTTP uses little-endian (operation, slot, byte count) u32 triples.
+BEGIN (1) adds a u32 generation limit (1 to 2048) followed by the counted prompt.
+STEP (2) advances all live slots; CANCEL (3) releases one. Both have
+zero byte count. Replies reuse the 16-byte header from engine ABI v1:
+TOKEN has the slot index as ID and one decoded piece as payload.
+An ACK at startup and after each command carries the live bitmask as ID.
+Only BEGIN ACK has a payload: u32 prompt tokens, zero for context overflow.
+The parent waits for ACK before issuing another command.
+
+### Batch the Qwen4 output head on SM86 and SM89
+
+With the two-row Q6_K kernel installed, add `-DQ4_BATCH_HEAD` to `-DQ4_MIXED` for greedy slot streams with a Q6_K
+output matrix, width divisible by 256, and default Q8_1 activation quantization.
+Other heads and `--prefill-hmma` keep the original chained graphs.
+
+Each slot runs its own layers and final hyper-connection read. Position, KV,
+DeltaNet and PLE histories stay private. Two decode rows share one quantizer
+launch and one projection. Each warp unpacks a weight block once for both
+dot products. Separate argmax reductions write the two slot IDs. Single rows
+and mixed prefill rounds use the original projection.
+
+Compare IDs and live masks on a Linux GPU with a Q6_K head, such as
+Qwen4-35B-A3B UD-IQ4_XS. The test also checks that stderr reports exactly
+one completed batch. Omit `-DQ4_BATCH_TRACE` for timing runs.
+
+```sh
+make BUILD=pair SASS_DEFINES="-DQ4_MIXED -DQ4_BATCH_HEAD -DQ4_BATCH_TRACE"
+make BUILD=mixed SASS_DEFINES=-DQ4_MIXED
+python3 -B tests/test_slot_stream.py compare-heads mixed/qwen35 pair/qwen35 \
+  -m main.gguf --ple-gguf ple.gguf --gpu 0 --no-think --kv-fp16
+```

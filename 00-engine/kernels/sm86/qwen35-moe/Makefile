@@ -40,6 +40,24 @@ $(BUILD)/syscalls.o: $(SHARED)/syscalls.asm $(SHARED)/constants.inc | $(BUILD)
 	$(ASM) -o $@ $<
 $(BUILD)/qwen35: $(OBJS)
 	ld -static -nostdlib -z noexecstack -o $@ $^
+ifneq (,$(filter -DQ4_MIXED,$(SASS_DEFINES)))
+SCHED := ../../../runtime/scheduler
+$(BUILD)/main.o: $(SCHED)/scheduler_abi.inc
+$(BUILD)/qwen35: $(BUILD)/scheduler.o
+$(BUILD)/scheduler.o: $(SCHED)/scheduler.asm $(wildcard $(SCHED)/*.inc) | $(BUILD)
+	nasm -Werror -f elf64 -I$(SCHED)/ -o $@ $<
+endif
+ifneq (,$(filter -DQ4_BATCH_HEAD,$(SASS_DEFINES)))
+ifeq (,$(shell grep -l 'k_gemm_q6_k_q8_1_b2' base_kernels/kernels_q4k_dp4a_sm86.asm))
+$(error Q4_BATCH_HEAD needs the two-row Q6_K kernel; omit it for chained decode)
+endif
+endif
+.PHONY: test-slots
+test-slots: | $(BUILD)
+	cd ../../../runtime/scheduler && nasm -Werror -f elf64 -o $(abspath $(BUILD))/slot-scheduler.o scheduler.asm
+	nasm -Werror -f elf64 -I../../../runtime/http-server/ -o $(BUILD)/slot-fixture.o tests/slot_http.asm
+	ld -static -nostdlib -z noexecstack -o $(BUILD)/slot-fixture $(BUILD)/slot-fixture.o $(BUILD)/slot-scheduler.o
+	python3 -B tests/test_slot_stream.py $(BUILD)/slot-fixture
 verify: $(BUILD)/qwen35
 	objcopy -O binary -j .rodata $(BUILD)/kernels.o $(BUILD)/sm86.bin
 	$(DISASM) -b SM86 $(BUILD)/sm86.bin >$(BUILD)/sm86.dis
