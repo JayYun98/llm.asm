@@ -1,8 +1,10 @@
 section .bss
 alignb 8
+%ifndef Q4_HTTP
 raw: resb ABI_MAX_PIECE * MAX_GEN
 ; JSON escapes use at most 6 bytes per input byte; malformed UTF-8 uses 3.
 wire: resb ABI_MAX_PIECE * MAX_GEN * 6 + 8192
+%endif
 raw_len: resq 1
 emitted: resq 1
 safe_end: resq 1
@@ -134,6 +136,12 @@ get_response:
     metric 'prefix_cache_hit_tokens_total',cache_hits
     metric 'completion_tokens_total',generated
     metric 'client_aborts_total',aborted
+%ifdef Q4_HTTP
+    metric 'q4_live_mask',q4_live
+    metric 'q4_paired_steps_total',q4_paired
+    metric 'q4_cancels_total',q4_cancels
+    metric 'q4_ready',q4_ready
+%endif
     jmp small_response
 
 too_large:
@@ -206,6 +214,13 @@ http_error:
     put '{"error":{"message":"Unknown model","type":"invalid_request_error","code":"model_not_found"}}'
     jmp small_response
 .generic:
+%ifdef Q4_HTTP
+    cmp ebp, 400
+    jne .standard
+    put '{"error":{"message":"Invalid or unsupported request. Use /v1/completions with a nonempty prompt, temperature 0 and no streaming.","type":"invalid_request_error","code":400}}'
+    jmp small_response
+.standard:
+%endif
     cmp ebp, 502
     je .backend_error
     put '{"error":{"message":"Invalid or unsupported request","type":"invalid_request_error","code":'
@@ -274,6 +289,7 @@ reason:
 .length:
     put '"length"'
     ret
+%ifndef Q4_HTTP
 start_response:
     cmp dword [streaming], 0
     je ask_token
@@ -462,6 +478,10 @@ finish_response:
     mov edi, wire
     cmp dword [streaming], 0
     jne .sse
+%else
+finish_response:
+    lea rdi, [r15+Q4Slot.wire]
+%endif
     http_ok 'application/json'
     call envelope
     cmp dword [chat], 0
@@ -471,7 +491,11 @@ finish_response:
 .text:
     put '{"index":0,"logprobs":null,"text":"'
 .body:
+%ifdef Q4_HTTP
+    lea rsi, [r15+Q4Slot.raw]
+%else
     mov esi, raw
+%endif
     mov rdx, [raw_len]
     add rdx, rsi
     mov r10d, 1
@@ -487,6 +511,9 @@ finish_response:
     call usage_fields
     put '}'
     call seal_length
+%ifdef Q4_HTTP
+    lea rsi, [r15+Q4Slot.wire]
+%else
     jmp .send
 .sse:
     call open_chunk
@@ -515,5 +542,6 @@ finish_response:
     call last_chunk
 .send:
     mov esi, wire
+%endif
     mov eax, SEND_FINAL
     jmp queue_bytes
