@@ -41,6 +41,11 @@ $(BUILD)/syscalls.o: $(SHARED)/syscalls.asm $(SHARED)/constants.inc | $(BUILD)
 $(BUILD)/qwen35: $(OBJS)
 	ld -static -nostdlib -z noexecstack -o $@ $^
 ifneq (,$(filter -DQ4_MIXED,$(SASS_DEFINES)))
+ifneq (,$(filter -DPAGED_KV,$(SASS_DEFINES)))
+ifeq (,$(wildcard kv_cover.inc))
+$(error PAGED_KV needs the demand-backed KV implementation; omit it for eager allocation)
+endif
+endif
 SCHED := ../../../runtime/scheduler
 $(BUILD)/main.o: $(SCHED)/scheduler_abi.inc
 $(BUILD)/qwen35: $(BUILD)/scheduler.o
@@ -66,6 +71,11 @@ test-slots: | $(BUILD)
 	nasm -Werror -f elf64 -I../../../runtime/http-server/ -o $(BUILD)/slot-fixture.o tests/slot_http.asm
 	ld -static -nostdlib -z noexecstack -o $(BUILD)/slot-fixture $(BUILD)/slot-fixture.o $(BUILD)/slot-scheduler.o
 	python3 -B tests/test_slot_stream.py $(BUILD)/slot-fixture
+ifneq (,$(wildcard kv_cover.inc))
+	nasm -Werror -f elf64 -I../../../runtime/http-server/ -o $(BUILD)/slot-kv.o tests/test_slot_kv.asm
+	ld -static -nostdlib -z noexecstack -e check_slot_kv -o $(BUILD)/slot-kv $(BUILD)/slot-kv.o $(BUILD)/slot-scheduler.o
+	$(BUILD)/slot-kv
+endif
 verify: $(BUILD)/qwen35
 	objcopy -O binary -j .rodata $(BUILD)/kernels.o $(BUILD)/sm86.bin
 	$(DISASM) -b SM86 $(BUILD)/sm86.bin >$(BUILD)/sm86.dis

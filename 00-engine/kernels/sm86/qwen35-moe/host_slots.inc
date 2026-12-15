@@ -71,6 +71,10 @@ slot_select:
     SWAP_SLOT s_ple_emb,8
 %endif
     SWAP_SLOT state_ptrs,1024
+%ifdef PAGED_KV
+    ; Each slot owns a separate reservation, even after a request ends.
+    SWAP_SLOT kv_backed,8
+%endif
     SWAP_SLOT position,8
     SWAP_SLOT s_ple_hist,8
     SWAP_SLOT ple_prev,8

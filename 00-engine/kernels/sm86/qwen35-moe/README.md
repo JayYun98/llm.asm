@@ -130,6 +130,7 @@ consuming NEXT through END each time. Check the second READY for a full hit
 and compare every TOKEN frame with a stock cold run using identical MTP,
 context and prefill options.
 
+
 ## Continuous batching for Qwen4
 
 Build with `make BUILD=dual SASS_DEFINES=-DQ4_MIXED`. Use
@@ -145,6 +146,11 @@ retains up to 256 KiB of raw bytes per slot. Use one process per trust
 boundary. Context limits are rechecked and model state is reset even
 on a hit. Run `make test-slot-replay` without a GPU to check cancellation,
 slot reuse and context overflow through the slot HTTP protocol.
+
+With the demand-backed KV implementation installed, add `-DPAGED_KV` to
+map each slot independently as its context grows. Each slot retains its
+own mappings on cancellation. When `kv_cover.inc` is present, `make test-slots`
+also checks both K and V addresses as a second slot joins and grows.
 
 Write little-endian u32 triples (operation, slot 0/1, payload length).
 BEGIN (1) admits a free slot with UTF-8 prompt bytes. STEP (2) advances
@@ -192,3 +198,45 @@ make BUILD=mixed SASS_DEFINES=-DQ4_MIXED
 python3 -B tests/test_slot_stream.py compare-heads mixed/qwen35 pair/qwen35 \
   -m main.gguf --ple-gguf ple.gguf --gpu 0 --no-think --kv-fp16
 ```
+
+## Options
+
+| Option | Behavior |
+| --- | --- |
+| `--kv-fp16`, `--kv-fp32` | Select the precision of the attention cache. FP16 is the default. |
+| `--max-seq N` | Allocate up to 65,536 positions. The default is 4,096. |
+| `--prefill-chunk N` | Set the maximum prompt chunk from 1 to 512 tokens. |
+| `--prefill-imma`, `--prefill-hmma` | Select the default packed Q8 path or the original floating-point projection path. |
+| `--temp T` | Zero selects device greedy argmax. Positive values enable sampling. |
+| `--top-k K`, `--top-p P` | Keep the highest K logits, then the shortest prefix whose mass reaches P. Defaults are 40 and 1. K=0 includes the entire vocabulary. |
+| `--seed N` | Repeat a sampling stream with a seed from 0 to 4,294,967,295. The unseeded sampler uses Linux `getrandom`. |
+| `--repeat-penalty R` | Apply a positive sign-aware penalty once per distinct ID in the last 64 committed tokens, including the prompt. The default is 1. |
+
+Chat accepts one user message per line. `/stats` prints the position, capacity, layer counts and allocated state bytes. `/clear` resets the conversation and recurrent state. `/quit` exits. The default template opens a reasoning block. `--no-think` closes it before generation. `--raw` accepts preformatted text and Qwen control tokens.
+
+## Optional SM120 DeltaNet tails
+
+Build with `make BUILD=build/wy-tail SASS_DEFINES="-DSASS_SM120 -DWY_MASK_TAIL"`
+to keep WY prefill for eligible batches of at least 64 tokens that end
+between 32-token records. For batches of 64–127 tokens, C2 resumes from the
+WY state for 1–6 leftover rows; for 128–255 tokens it takes 1–9 rows.
+Otherwise the last WY record masks missing rows. These cutoffs were measured
+on an RTX 5060 Ti. The default build still uses C2 for the entire partial batch.
+
+Run `make test-wy-tail` with NumPy and nvdisasm to check the assembled kernels
+against the reference recurrence and verify the paired gate projection without a GPU.
+
+## Diagnostics
+
+```sh
+build/qwen35 -m "$MODEL" --tokenize --raw -p "Hello"
+build/qwen35 -m "$MODEL" --gpu 1 --input-ids prompt.u32 --dump-logits > logits.f32
+build/qwen35 -m "$MODEL" --input-ids response.u32 --detokenize
+build/qwen35 -m "$MODEL" --gpu 1 --bench
+python3 tests/test_model.py build/qwen35 --gpu 1
+python3 tests/test_parity.py build/qwen35 "$MODEL" --gpu 1 --kv-fp16 --dense "$DENSE_MODEL"
+python3 tests/test_chat.py build/qwen35 "$MODEL" --gpu 1 --kv-fp16 --long-tokens 8192
+python3 tests/test_sampling.py build/qwen35 "$MODEL" --gpu 1
+```
+
+`--tokenize` emits decimal IDs. Token-ID files use little-endian unsigned 32-bit integers. `--tokens` prints generated IDs and `--dump-logits` writes the final full-vocabulary FP32 vector. Tokenization and detokenization run on the host. `--bench` times prompt processing at 128 and 512 tokens and generation at 64 and 128 tokens after warmup. The report includes the commands for hardware timestamps and pinned CUDA reference checks.
