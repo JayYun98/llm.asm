@@ -67,3 +67,32 @@ python3 tests/test_sampling.py build/qwen35 "$MODEL" --gpu 1
 ```
 
 `--tokenize` emits decimal IDs. Token-ID files use little-endian unsigned 32-bit integers. `--tokens` prints generated IDs and `--dump-logits` writes the final full-vocabulary FP32 vector. Tokenization and detokenization run on the host. `--bench` times prompt processing at 128 and 512 tokens and generation at 64 and 128 tokens after warmup. The report includes the commands for hardware timestamps and pinned CUDA reference checks.
+
+## Qwen4 resident prompt checkpoint
+
+Build with `make BUILD=build/prefix SASS_DEFINES=-DSERVE_PREFIX` and launch
+`build/prefix/qwen35 -m "$MODEL" --ple-gguf "$PLE" --gpu 0 --serve-abi`.
+The last successful BEGIN owns one checkpoint. NEXT and CANCEL preserve it.
+READY reports the reused token count. An identical prompt skips prefill;
+an extension reuses the previous prompt only if it ended at a prefill chunk
+boundary. Other inputs take the cold path to preserve reduction order.
+
+The checkpoint keeps the original KV rows in place. It requires an extra
+`nlinear * (conv_bytes + ssm_bytes) + 40 * hc_dim` bytes of VRAM before
+allocator rounding for DeltaNet, PLE history and the final residual.
+Allocation failure disables reuse. The engine still runs the head on a hit.
+Use one process per trust boundary: timings and cached counts reveal reuse.
+
+Run the controller test without a GPU:
+
+```sh
+mkdir -p build
+nasm -Werror -felf64 -I./ tests/test_serve_prefix.asm -o build/prefix-test.o
+ld -z noexecstack build/prefix-test.o -o build/prefix-test
+build/prefix-test
+```
+
+For hardware verification, send the same greedy BEGIN twice in one process,
+consuming NEXT through END each time. Check the second READY for a full hit
+and compare every TOKEN frame with a stock cold run using identical MTP,
+context and prefill options.

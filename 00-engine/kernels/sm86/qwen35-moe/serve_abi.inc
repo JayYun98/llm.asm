@@ -7,6 +7,10 @@
 %include "engine_abi.inc"
 %include "engine_abi_io.inc"
 
+%ifdef SERVE_PREFIX
+%include "serve_prefix.inc"
+%endif
+
 section .bss
 alignb 8
 abi_rx_buf:         resb 8 + ABI_MAX_PROMPT + 8
@@ -22,6 +26,9 @@ abi_use_sample:     resd 1
 
 section .text
 serve_abi_loop:
+%ifdef SERVE_PREFIX
+    call    prefix_init
+%endif
     mov     dword [rel abi_active], 0
     mov     dword [rel abi_need_step], 0
 .cmd_lp:
@@ -97,8 +104,10 @@ serve_abi_loop:
     mov     dword [rel abi_use_sample], 1
     call    init_sampling
 .temp_ready:
+%ifndef SERVE_PREFIX
     ; Reset DeltaNet + KV state cleanly (clobbers r12..r14, so read abi_pay_len from memory!)
     call    clear_state
+%endif
 
     ; Encode raw UTF-8 prompt bytes [abi_rx_buf+8 .. +abi_pay_len) via encode_raw
     lea     rdi, [rel text_ids]
@@ -125,9 +134,13 @@ serve_abi_loop:
     rep     movsd
 
 .do_prefill:
+%ifdef SERVE_PREFIX
+    call    prefix_prefill
+%else
     lea     rsi, [rel text_ids]
     mov     rdx, [rel abi_prompt_toks]
     call    prefill_ids
+%endif
 
     cmp     dword [rel abi_use_sample], 0
     jne     .first_sample
@@ -142,10 +155,12 @@ serve_abi_loop:
     mov     dword [rel abi_need_step], 0
     mov     dword [rel abi_active], 1
 
-    ; Reply ABI_READY (prompt_tokens, cached_tokens = 0)
+    ; Reply ABI_READY (prompt_tokens, cached_tokens)
     mov     eax, [rel abi_prompt_toks]
     mov     [rel abi_ready_pay + 0], eax
+%ifndef SERVE_PREFIX
     mov     dword [rel abi_ready_pay + 4], 0
+%endif
     mov     edi, ABI_READY
     lea     rsi, [rel abi_ready_pay]
     mov     edx, 8
