@@ -41,6 +41,18 @@ Decode reuses a persistent on-device graph with a single submission per token. C
 
 Chat accepts one user message per line. `/stats` prints the position, capacity, layer counts and allocated state bytes. `/clear` resets the conversation and recurrent state. `/quit` exits. The default template opens a reasoning block. `--no-think` closes it before generation. `--raw` accepts preformatted text and Qwen control tokens.
 
+## Repeat a raw serving prompt
+
+Build with `make BUILD=build/replay SASS_DEFINES=-DSERVE_REPLAY` and use
+`--serve-abi`. An identical, nonempty BEGIN reuses the last prompt's token
+IDs after an exact byte comparison. Temperature and generation limits are
+read on every request. This saves tokenization only: the model still runs
+prefill and READY reports zero cached KV tokens.
+
+The process retains up to 128 KiB of raw prompt data. Use one process per
+trust boundary. Run `python3 -B tests/test_serve_replay.py` without a GPU
+to compare prefill IDs, encoder calls and reply bytes with the default path.
+
 ## Optional SM120 DeltaNet tails
 
 Build with `make BUILD=build/wy-tail SASS_DEFINES="-DSASS_SM120 -DWY_MASK_TAIL"`

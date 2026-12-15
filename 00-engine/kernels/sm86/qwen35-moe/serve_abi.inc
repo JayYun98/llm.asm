@@ -10,6 +10,10 @@
 section .bss
 alignb 8
 abi_rx_buf:         resb 8 + ABI_MAX_PROMPT + 8
+%ifdef SERVE_REPLAY
+abi_replay_bytes:   resb ABI_MAX_PROMPT
+abi_replay_len:     resq 1
+%endif
 abi_pay_len:        resq 1
 abi_prompt_toks:    resq 1
 abi_remaining:      resq 1
@@ -107,6 +111,25 @@ serve_abi_loop:
     sub     rdx, 8
     test    rdx, rdx
     jz      .send_err
+%ifdef SERVE_REPLAY
+    ; text_ids belongs to BEGIN and survives NEXT/CANCEL. A rejected
+    ; prompt may overwrite those IDs, so invalidate before encoding.
+    mov     r8, rsi
+    cmp     rdx, [rel abi_replay_len]
+    jne     .snapshot
+    lea     rdi, [rel abi_replay_bytes]
+    mov     rcx, rdx
+    repe    cmpsb
+    je      .ids_ready
+.snapshot:
+    mov     qword [rel abi_replay_len], 0
+    mov     rsi, r8
+    lea     rdi, [rel abi_replay_bytes]
+    mov     rcx, rdx
+    rep     movsb
+    lea     rsi, [rel abi_replay_bytes]
+    lea     rdi, [rel text_ids]
+%endif
     call    encode_raw
     sub     rdi, text_ids
     shr     rdi, 2
@@ -116,6 +139,13 @@ serve_abi_loop:
     cmp     rdi, [rel max_seq]
     ja      .send_err
 
+%ifdef SERVE_REPLAY
+    mov     rax, [rel abi_pay_len]
+    sub     rax, 8
+    mov     [rel abi_replay_len], rax
+.ids_ready:
+    mov     rdi, [rel abi_prompt_toks]
+%endif
     ; Record prompt tokens in sample_history if sampling enabled
     cmp     dword [rel abi_use_sample], 0
     je      .do_prefill
