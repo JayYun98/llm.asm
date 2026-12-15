@@ -4690,6 +4690,10 @@ emit_one_layer:
 
 .attention:
     ; --- Full Gated Attention Layer ---
+%ifdef ADAPTIVE_MTP
+    cmp byte [mtp_kv_only],0
+    jne .fa_kv_proj
+%endif
     ; Try 3-projection fused Q8_0 multi-GEMV when batch == 1!
     cmp qword [batch],1
     jne .fa_sep_proj
@@ -4800,6 +4804,9 @@ emit_one_layer:
     xor r8d,r8d
     xor r9d,r9d
     call emit_fast_gemv
+%ifdef ADAPTIVE_MTP
+.fa_kv_proj:
+%endif
     mov rdi,[r13+WK]
     mov rsi,[sx_norm]
     mov rdx,[sk]
@@ -4870,7 +4877,18 @@ emit_one_layer:
     mov dword [grid_z],1
     mov rsi,[nkv]
     add rsi,rsi
+%ifdef ADAPTIVE_MTP
+    ; Q, K, V occupy consecutive CTA ranges. Zero Q heads starts at K.
+    cmp byte [mtp_kv_only],0
+    je .fa_with_q
+    mov dword [args+0x50],0
+    jmp .fa_launch_kv
+.fa_with_q:
+%endif
     add rsi,[nhead]
+%ifdef ADAPTIVE_MTP
+.fa_launch_kv:
+%endif
     mov edi,k_qk_norm_rope_kv
     mov eax,k_qk_norm_rope_kv_half
     cmp byte [kv_half],0
@@ -4880,6 +4898,11 @@ emit_one_layer:
 .fa_qk_done:
 %endif
 
+%ifdef ADAPTIVE_MTP
+    ; The verifier only needs block 40's KV stores for future drafts.
+    cmp byte [mtp_kv_only],0
+    jne .next_layer
+%endif
     ; 4-Warp FlashDecoding (decode) OR 4-Query Shared-KV Prefill (batch >= 16, hdim == 256)
     ARG64_AT 0x00,[sq]
     ARG64_AT 0x08,[r14]             ; k_cache

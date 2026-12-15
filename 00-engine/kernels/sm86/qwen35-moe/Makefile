@@ -53,7 +53,7 @@ test-emu:
 	python3 -B -m unittest -v tests/test_sass_emu.py
 
 .PHONY: test-decode-checks
-test-decode-checks:
+test-decode-checks: test-adaptive-mtp
 	python3 -m py_compile tests/check_d*_decode.py
 
 .PHONY: test-prefill-ref
@@ -92,3 +92,9 @@ test-long-prefill: $(BUILD)/qwen35
 	python3 tests/test_long_prefill.py $(BUILD)/qwen35 "$(MODEL)" --gpu $(GPU) $(if $(PLE),--ple-gguf "$(PLE)")
 test-max-seq-hint: $(BUILD)/qwen35
 	python3 tests/test_max_seq_hint.py $(BUILD)/qwen35 "$(MODEL)" --gpu $(GPU) $(if $(PLE),--ple-gguf "$(PLE)")
+
+.PHONY: test-adaptive-mtp
+test-adaptive-mtp: $(filter-out $(BUILD)/main.o,$(OBJS))
+	$(ASM) -DADAPTIVE_MTP -o $(BUILD)/test_adaptive_mtp.o tests/test_adaptive_mtp.asm
+	ld -static -nostdlib -z noexecstack -e test_start -o $(BUILD)/test_adaptive_mtp $(BUILD)/test_adaptive_mtp.o $^
+	$(BUILD)/test_adaptive_mtp
