@@ -132,12 +132,27 @@ context and prefill options.
 
 ## Continuous batching for Qwen4
 
-Build with `make BUILD=dual SASS_DEFINES=-DQ4_MIXED`. Use
-`--slot-stream --no-think` with a generation cap `-n`. This mode disables
-MTP and requires greedy decoding. A trusted parent drives two private
-histories sharing one model. Each round can advance a prefill chunk
-and one decode token. Two decode rows share a submission on SM86/89.
-The layers still run in sequence and reuse the same scratch space.
+Build with `-DQ4_MIXED`. A trusted parent drives two private histories by
+default. On SM86/89 choose `--slots 2`, `4`, `8` or `16` at startup.
+SM120 and builds with `-DQ4_BATCH_HEAD` accept only two slots.
+Slot mode disables MTP and requires greedy decoding.
+
+```sh
+make BUILD=multi SASS_DEFINES="-DQ4_MIXED -DQ4_HTTP" verify
+multi/qwen35 -m "$MODEL" --ple-gguf "$PLE" --gpu 0 --no-think --kv-fp16 \
+  --max-seq 2048 --slot-stream --slots 16 -n 32 --slot-trace
+```
+
+Each STEP advances every live slot by one prefill chunk or one decode
+token. SM86/89 links consecutive decode graphs in scheduler order and
+waits for the last argmax. Layers run in sequence and share scratch.
+The model weights are shared. Each slot owns its recurrent state, KV,
+PLE history, and decode graph. Budget memory for all configured slots.
+
+`--slot-trace` writes one line to stderr after each STEP. For example,
+`Q4_SLOTS completed slots=16 prefill=00 decode=16 chain=16` reports 16
+completed decode rows in one submission. `chain` is the largest linked
+group that completed in that STEP, or zero for unlinked work.
 
 Add `-DSERVE_REPLAY` to skip tokenization and the ID copy when BEGIN
 repeats the last admitted prompt byte for byte in the same slot. This
@@ -149,9 +164,10 @@ slot reuse and context overflow through the slot HTTP protocol.
 With the demand-backed KV implementation installed, add `-DPAGED_KV` to
 map each slot independently as its context grows. Each slot retains its
 own mappings on cancellation. When `kv_cover.inc` is present, `make test-slots`
-also checks both K and V addresses as a second slot joins and grows.
+also checks K and V addresses as 16 slots grow in different orders.
 
-Write little-endian u32 triples (operation, slot 0/1, payload length).
+Write little-endian u32 triples (operation, zero-based slot, payload length).
+Use a slot below the configured count for every command, including STEP.
 BEGIN (1) admits a free slot with UTF-8 prompt bytes. STEP (2) advances
 all live slots. CANCEL (3) releases one. Only BEGIN takes a payload.
 Graph initialization caps max-seq at 65,536. Admission also checks the
@@ -160,16 +176,19 @@ A rejected command emits (0xfffffffe, requested slot) before the normal
 live mask. The engine consumes the declared payload and keeps active
 requests intact. Truncated frames and transport failures remain fatal.
 Read (slot, token ID) u32 pairs through (0xffffffff, live mask) at startup
-and after every command. Drain each reply before sending another command.
+and after every command. Bit `i` marks slot `i` as live. Match tokens by slot
+ID regardless of reply order. Drain each reply before sending another command.
 Close stdin to exit.
 
 Run `make test-slots` for the CPU fixture. For real weights run
-`python3 tests/test_slot_stream.py dual/qwen35 -m "$MODEL" --ple-gguf "$PLE" --gpu 0 --no-think --kv-fp16`.
+`python3 tests/test_slot_stream.py multi/qwen35 -m "$MODEL" --ple-gguf "$PLE" --gpu 0 --no-think --kv-fp16`.
 
 Add `-DQ4_HTTP` to enable a piece stream with per-request limits for
 a local serving process. No HTTP server is required to use the protocol.
 
-The parent supplies `--slot-http --no-think`. The separate `--slot-stream` protocol still returns token IDs.
+The parent supplies `--slot-http --no-think`. A custom parent can set
+`--slots` as above. The bundled HTTP server drives two slots.
+The separate `--slot-stream` protocol still returns token IDs.
 Slot HTTP uses little-endian (operation, slot, byte count) u32 triples.
 BEGIN (1) adds a u32 generation limit (1 to 2048) followed by the counted prompt.
 STEP (2) advances all live slots; CANCEL (3) releases one. Both have

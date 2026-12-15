@@ -152,6 +152,9 @@ usage: db 'qwen35 -m MODEL --gpu N [-p TEXT | --chat | --token ID | --input-ids 
     db '  [--raw] [--no-think] [--tokens] [--max-seq N] [--kv-fp16 | --kv-fp32]',10
     db '  [--prefill-chunk N] [--prefill-imma | --prefill-hmma] [--no-kq-gemm]',10
     db '  [--temp T] [--top-k K] [--top-p P] [--seed N] [--repeat-penalty R]',10
+%ifdef Q4_MIXED
+    db '  [--slot-stream [--slots N] [--slot-trace]]',10
+%endif
     db '  [--inspect | --upload | --tokenize | --detokenize | --dump-logits | --bench]',10,0
 hmma_opt: db '--prefill-hmma',0
 nokq_opt: db '--no-kq-gemm',0
@@ -240,6 +243,8 @@ _start:
     OPTION no_mtp_opt,.no_mtp
 %ifdef Q4_MIXED
     OPTION slots_opt,.slots
+    OPTION slot_count_opt,.slot_count
+    OPTION slot_trace_opt,.slot_trace
 %ifdef Q4_HTTP
     OPTION slot_http_opt,.slot_http
 %endif
@@ -383,7 +388,14 @@ _start:
 %endif
 .slots:
     mov byte [slots_on],1
-    mov byte [mtp_disabled],1
+    jmp .no_mtp
+.slot_count:
+    call next_option
+    call number
+    call slot_set_count
+    jmp .options
+.slot_trace:
+    mov byte [slot_trace],1
     jmp .options
 %endif
 .serve_abi:
@@ -401,6 +413,9 @@ _start:
     mov byte [inspect],2
     jmp .options
 .run:
+%ifdef Q4_MIXED
+    call slot_check_options
+%endif
     mov rdi,[model_path]
     test rdi,rdi
     jz usage_error
