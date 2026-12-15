@@ -58,6 +58,14 @@ clear_state:
     mov qword [position],0
     ret
 build_turn:
+%ifdef TRACE_TURNS
+    ; One byte per uncached turn, for the CPU slot replay test.
+    mov eax,1
+    mov edi,2
+    mov esi,input_line
+    mov edx,1
+    syscall
+%endif
     mov eax,[slot_req+8]
     mov [processed],rax
     movzx eax,byte [input_line]

@@ -14,6 +14,10 @@ slot_end: resq 1
 slot_idptr: resq 1
 slot_prompt: resd 2
 slot_ids: resd 2*65536
+%ifdef SERVE_REPLAY
+slot_bytes: resb 2*TEXT_CAP
+slot_bytes_len: resd 2
+%endif
 section .rodata
 slots_opt: db '--slot-stream',0
 %ifdef Q4_HTTP
@@ -178,8 +182,29 @@ slot_begin:
     call slot_select
     call clear_state
     mov qword [prompt_text],input_line
+%ifdef SERVE_REPLAY
+    ; Each slot keeps its own immutable prompt IDs across steps and cancel.
+    mov eax,[slot_current]
+    mov ecx,[slot_req+8]
+    cmp ecx,[slot_bytes_len+rax*4]
+    jne .encode
+    imul edi,eax,TEXT_CAP
+    add edi,slot_bytes
+    mov esi,input_line
+    repe cmpsb
+    jne .encode
+    mov edx,[slot_prompt+rax*4]
+    mov [processed],rdx
+    mov r8d,1
+    jmp .bounds
+.encode:
+%endif
     call build_turn
     mov rdx,[processed]
+%ifdef SERVE_REPLAY
+    xor r8d,r8d
+.bounds:
+%endif
     test rdx,rdx
     jz usage_error
     mov rax,[gen_count]
@@ -193,12 +218,27 @@ slot_begin:
     mov edi,[slot_current]
     mov [slot_left+rdi*8],rax
     mov dword [slot_live+rdi*4],1
+%ifdef SERVE_REPLAY
+    test r8d,r8d
+    jnz .admit
+    ; A rejected BEGIN must not evict the previous admitted prompt.
+    mov ecx,[slot_req+8]
+    mov [slot_bytes_len+rdi*4],ecx
+    imul edi,edi,TEXT_CAP
+    add edi,slot_bytes
+    mov esi,input_line
+    rep movsb
+    mov edi,[slot_current]
+%endif
     mov [slot_prompt+rdi*4],edx
     shl edi,18
     add edi,slot_ids
     mov esi,text_ids
     mov ecx,edx
     rep movsd
+%ifdef SERVE_REPLAY
+.admit:
+%endif
     mov rdi,[slot_arena]
     mov esi,[slot_current]
     mov edx,[processed]

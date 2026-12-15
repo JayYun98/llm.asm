@@ -52,6 +52,14 @@ ifeq (,$(shell grep -l 'k_gemm_q6_k_q8_1_b2' base_kernels/kernels_q4k_dp4a_sm86.
 $(error Q4_BATCH_HEAD needs the two-row Q6_K kernel; omit it for chained decode)
 endif
 endif
+.PHONY: test-slot-replay
+test-slot-replay: test-slots
+	nasm -Werror -f elf64 -DTRACE_TURNS -I../../../runtime/http-server/ -o $(BUILD)/slot-base.o tests/slot_http.asm
+	nasm -Werror -f elf64 -DTRACE_TURNS -DSERVE_REPLAY -I../../../runtime/http-server/ -o $(BUILD)/slot-replay.o tests/slot_http.asm
+	ld -static -nostdlib -z noexecstack -o $(BUILD)/slot-base $(BUILD)/slot-base.o $(BUILD)/slot-scheduler.o
+	ld -static -nostdlib -z noexecstack -o $(BUILD)/slot-replay $(BUILD)/slot-replay.o $(BUILD)/slot-scheduler.o
+	python3 -B tests/test_slot_replay.py $(BUILD)/slot-base $(BUILD)/slot-replay
+
 .PHONY: test-slots
 test-slots: | $(BUILD)
 	cd ../../../runtime/scheduler && nasm -Werror -f elf64 -o $(abspath $(BUILD))/slot-scheduler.o scheduler.asm

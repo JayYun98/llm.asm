@@ -139,6 +139,13 @@ histories sharing one model. Each round can advance a prefill chunk
 and one decode token. Two decode rows share a submission on SM86/89.
 The layers still run in sequence and reuse the same scratch space.
 
+Add `-DSERVE_REPLAY` to skip tokenization and the ID copy when BEGIN
+repeats the last admitted prompt byte for byte in the same slot. This
+retains up to 256 KiB of raw bytes per slot. Use one process per trust
+boundary. Context limits are rechecked and model state is reset even
+on a hit. Run `make test-slot-replay` without a GPU to check cancellation,
+slot reuse and context overflow through the slot HTTP protocol.
+
 Write little-endian u32 triples (operation, slot 0/1, payload length).
 BEGIN (1) admits a free slot with UTF-8 prompt bytes. STEP (2) advances
 all live slots. CANCEL (3) releases one. Only BEGIN takes a payload.
