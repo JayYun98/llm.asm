@@ -267,6 +267,10 @@ chat_loop:
     mov edi,stats_bytes
     call sys_write_str
     mov rax,[kv_bytes]
+%ifdef PAGED_KV
+    cmp qword [kv_span],0
+    cmovne rax,[kv_backed]
+%endif
     imul rax,r12
     lea r12,[rax*2]
     mov rdi,[ssm_bytes]

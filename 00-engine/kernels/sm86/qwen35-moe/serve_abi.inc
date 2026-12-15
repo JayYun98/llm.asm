@@ -280,6 +280,9 @@ serve_abi_loop:
     jmp     .cmd_lp
 
 .exit_err:
+%ifdef PAGED_KV
+    call kv_release
+%endif
     mov     edi, 1
     mov     eax, 231
     syscall

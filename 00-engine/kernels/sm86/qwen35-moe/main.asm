@@ -456,6 +456,9 @@ _start:
     dec r15
     jmp .generate
 success:
+%ifdef PAGED_KV
+    call kv_release
+%endif
     xor edi,edi
     mov eax,231
     syscall
@@ -491,6 +494,9 @@ usage_error:
     lea rdi,[usage]
 fatal:
     call sys_write_str
+%ifdef PAGED_KV
+    call kv_release
+%endif
     mov edi,1
     mov eax,231
     syscall

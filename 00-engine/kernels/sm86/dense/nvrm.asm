@@ -383,7 +383,48 @@ alloc_va:
 ; ============================================================================
 ; gpu_alloc(rdi = size, rsi = flags) -> rax = gpu_va (0 on error), rdx = hMemory
 ; ============================================================================
+%macro FREE_RM_MEMORY 1
+    mov     eax,[rbx+GPU_HROOT]
+    mov     [rsp],eax
+    mov     eax,[rbx+GPU_HDEVICE]
+    mov     [rsp+4],eax
+    mov     [rsp+8],%1
+    mov     dword [rsp+12],0
+    mov     edi,[rbx+GPU_FD_CTL]
+    mov     esi,IOCTL_NV_RM_FREE
+    mov     rdx,rsp
+    call    do_ioctl
+%endmacro
+
+%ifdef PAGED_KV
+global gpu_free_kv
+gpu_free_kv:
+    push rbx
+    sub rsp,16
+    lea rbx,[rel g_gpu]
+    FREE_RM_MEMORY edi
+    add rsp,16
+    pop rbx
+    ret
+
+global gpu_reserve_kv, gpu_commit_kv
+; Reserve a page-aligned span without allocating backing storage.
+gpu_reserve_kv:
+    mov esi,4096
+    xor edx,edx
+    jmp alloc_va
+
+; RDI = bytes, RSI = next unpopulated address in a private KV span.
+gpu_commit_kv:
+    mov rdx,rsi
+    xor esi,esi
+    jmp gpu_alloc.at_va
+%endif
 gpu_alloc:
+%ifdef PAGED_KV
+    xor edx,edx
+.at_va:
+%endif
     push    rbx
     push    rbp
     push    r12
@@ -409,6 +450,11 @@ gpu_alloc:
     not     rax
     and     r12, rax                    ; r12 = aligned size
 
+%ifdef PAGED_KV
+    mov r15,rdx
+    test r15,r15
+    jnz .reserved
+%endif
     ; Reserve GPU VA (low if cpu_access or LOW_VA flag)
     mov     edx, r13d
     and     edx, (GPU_ALLOC_CPU | GPU_ALLOC_LOW_VA)
@@ -417,6 +463,9 @@ gpu_alloc:
     call    alloc_va
     mov     r15, rax                    ; r15 = va_addr
 
+%ifdef PAGED_KV
+.reserved:
+%endif
     ; Fill NV_MEMORY_ALLOCATION_PARAMS at [rsp]
     mov     rdi, rsp
     mov     rcx, NVMEMALLOC_SIZE
@@ -502,6 +551,11 @@ gpu_alloc:
     jne     .release_unmapped
 
 .uvm_map:
+%ifdef PAGED_KV
+%define MAP_FAILED .release_unmapped
+%else
+%define MAP_FAILED .fail
+%endif
     ; 1. UVM_CREATE_EXTERNAL_RANGE
     lea     rdi, [rsp + 128]
     mov     rcx, UVM_EXTRANGE_SIZE
@@ -513,11 +567,11 @@ gpu_alloc:
     lea     rdx, [rsp + 128]
     call    do_ioctl
     test    rax, rax
-    js      .fail
+    js      MAP_FAILED
     mov     eax, [rsp + 128 + UVM_EXTRANGE_STATUS]
     mov     [rbx + GPU_LAST_ERR], eax
     test    eax, eax
-    jnz     .fail
+    jnz     MAP_FAILED
 
     ; 2. NV_ESC_RM_MAP_MEMORY_DMA (bind hMemory into virtmem at dmaOffset=va)
     lea     rdi, [rsp + 128]
@@ -538,11 +592,11 @@ gpu_alloc:
     lea     rdx, [rsp + 128]
     call    do_ioctl
     test    rax, rax
-    js      .fail
+    js      MAP_FAILED
     mov     eax, [rsp + 128 + NVOS46_STATUS]
     mov     [rbx + GPU_LAST_ERR], eax
     test    eax, eax
-    jnz     .fail
+    jnz     MAP_FAILED
 
     ; 3. UVM_MAP_EXTERNAL_ALLOCATION
     lea     rdi, [rel g_uvm_mapext]
@@ -569,30 +623,22 @@ gpu_alloc:
     lea     rdx, [rel g_uvm_mapext]
     call    do_ioctl
     test    rax, rax
-    js      .fail
+    js      MAP_FAILED
     lea     rdi, [rel g_uvm_mapext]
     mov     eax, [rdi + UVM_MAPEXT_STATUS]
     mov     [rbx + GPU_LAST_ERR], eax
     test    eax, eax
-    jnz     .fail
+    jnz     MAP_FAILED
 
     mov     rax, r15                    ; return GPU VA (== CPU ptr if GPU_ALLOC_CPU)
     mov     edx, ebp                    ; return hMemory in rdx
     jmp     .ret
 
+%undef MAP_FAILED
 .release_unmapped:
     ; A failed BAR mapping still owns its RM allocation. Return it before
     ; the caller retries with an unmapped VRAM object and staged DMA.
-    mov     eax,[rbx+GPU_HROOT]
-    mov     [rsp],eax
-    mov     eax,[rbx+GPU_HDEVICE]
-    mov     [rsp+4],eax
-    mov     [rsp+8],ebp
-    mov     dword [rsp+12],0
-    mov     edi,[rbx+GPU_FD_CTL]
-    mov     esi,IOCTL_NV_RM_FREE
-    mov     rdx,rsp
-    call    do_ioctl
+    FREE_RM_MEMORY ebp
 .fail:
     xor     eax, eax
     xor     edx, edx

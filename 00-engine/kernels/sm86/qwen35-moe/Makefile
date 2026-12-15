@@ -52,8 +52,13 @@ test-emu:
 	$(MAKE) -C ../dense build/kernels_sm86.o
 	python3 -B -m unittest -v tests/test_sass_emu.py
 
-.PHONY: test-decode-checks
-test-decode-checks:
+.PHONY: test-decode-checks test-kv-cover
+test-kv-cover: tests/test_kv_cover.asm kv_cover.inc | $(BUILD)
+	$(ASM) -o $(BUILD)/kv-cover.o $<
+	ld -z noexecstack $(BUILD)/kv-cover.o -o $(BUILD)/kv-cover
+	$(BUILD)/kv-cover
+
+test-decode-checks: test-kv-cover
 	python3 -m py_compile tests/check_d*_decode.py
 
 .PHONY: test-prefill-ref

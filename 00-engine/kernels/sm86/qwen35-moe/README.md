@@ -111,3 +111,17 @@ For hardware verification, send the same greedy BEGIN twice in one process,
 consuming NEXT through END each time. Check the second READY for a full hit
 and compare every TOKEN frame with a stock cold run using identical MTP,
 context and prefill options.
+
+## Demand-backed KV planes
+
+Build with `SASS_DEFINES=-DPAGED_KV` and run with `--no-mtp`. Reserve the
+full virtual address range but populate K and V in 1 MiB increments before
+issuing a graph. The last mapping is rounded to 4 KiB. Chat /stats includes
+the mapped KV bytes. Mappings are retained across /clear; no eviction or
+cross-request sharing. Only active when MTP is **off**. With MTP the engine
+allocates the full cache at startup. Demand backing can instead run out of
+VRAM during prefill or generation: `fail_gpu` terminates the process before
+launching the next graph. The 1 MiB chunks use 4 KiB GPU pages, even for
+long contexts where eager allocation can use 2 MiB pages.
+
+Run `make test-kv-cover` on Linux x86-64 to check coverage and handle cleanup without a GPU.

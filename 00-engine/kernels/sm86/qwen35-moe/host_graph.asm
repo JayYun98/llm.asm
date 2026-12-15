@@ -672,7 +672,15 @@ alloc_state:
 %ifdef BAREMETAL_BRIDGE
     jz fail_gpu                     ; bare metal has no --max-seq and must not leak probe allocations
 %else
+%ifdef PAGED_KV
+    jne .ok
+    cmp byte [mtp_ready],0
+    je fail_gpu
+    jmp fail_state
+.ok:
+%else
     jz fail_state
+%endif
 %endif
     ret
 
@@ -1022,6 +1030,23 @@ graph_alloc:
     lea r13,[layers]
     lea r14,[state_ptrs]
 .layer:
+%ifdef PAGED_KV
+    cmp byte [mtp_ready],0
+    jne .eager
+    cmp qword [r13+QKV],0
+    jne .eager
+    mov rdi,[kv_bytes]
+    add rdi,4095
+    and rdi,-4096
+    mov [kv_span],rdi
+    call gpu_reserve_kv
+    mov [r14],rax
+    mov rdi,[kv_span]
+    call gpu_reserve_kv
+    mov [r14+8],rax
+    jmp .allocated
+.eager:
+%endif
     mov rdi,[kv_bytes]
     mov r15,rdi
     cmp qword [r13+QKV],0
@@ -1034,6 +1059,9 @@ graph_alloc:
     mov rdi,r15
     call alloc_state
     mov [r14+8],rax
+%ifdef PAGED_KV
+.allocated:
+%endif
     inc r12
     add r13,320
     add r14,16
@@ -6672,6 +6700,12 @@ decode_step_and_head:
     inc rcx
     cmp rcx,[max_seq]
     ja .capacity
+%ifdef PAGED_KV
+    push rax
+    mov rdi,rcx
+    call kv_cover
+    pop rax
+%endif
     mov rdx,[state_va]
     mov [rdx],eax                   ; state[0] = token_id
     mov ecx,[position]
@@ -6741,6 +6775,14 @@ forward:
     add rax,rdx
     cmp rax,[max_seq]
     ja .capacity
+%ifdef PAGED_KV
+    push rsi
+    push rdx
+    mov rdi,rax
+    call kv_cover
+    pop rdx
+    pop rsi
+%endif
 
     cmp byte [is_qwen4],0
     je .fwd_no_ple
@@ -7090,3 +7132,12 @@ d3_router_emit:
 %endif
 %endif
 %include "host_qwen4.asm"
+
+%ifdef PAGED_KV
+extern gpu_reserve_kv, gpu_commit_kv, gpu_free_kv
+section .bss
+kv_span: resq 1
+kv_backed: resq 1
+section .text
+%include "kv_cover.inc"
+%endif
