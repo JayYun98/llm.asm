@@ -144,6 +144,9 @@ extern k_moe_down_q5k_q8_shared_2w_ef
 %endif
 section .rodata
 usage: db 'qwen35 -m MODEL --gpu N [-p TEXT | --chat | --token ID | --input-ids FILE] [-n COUNT]',10
+%ifdef SPEC_NGRAM
+    db '  [--no-mtp | --ngram] [--stats]',10
+%endif
     db '  [--raw] [--no-think] [--tokens] [--max-seq N] [--kv-fp16 | --kv-fp32]',10
     db '  [--prefill-chunk N] [--prefill-imma | --prefill-hmma] [--no-kq-gemm]',10
     db '  [--temp T] [--top-k K] [--top-p P] [--seed N] [--repeat-penalty R]',10
@@ -161,6 +164,10 @@ single_opt: db '--kv-fp32',0
 m_opt: db '-m',0
 model_opt: db '--model',0
 ple_gguf_opt: db '--ple-gguf',0
+%ifdef SPEC_NGRAM
+ngram_opt: db '--ngram',0
+stats_opt: db '--stats',0
+%endif
 no_mtp_opt: db '--no-mtp',0
 serve_abi_opt: db '--serve-abi',0
 gpu_opt: db '--gpu',0
@@ -194,6 +201,13 @@ first_id: resd 1
 token_mode: resb 1
 serve_abi_mode: resb 1
 gen_count: resq 1
+%ifdef SPEC_NGRAM
+ngram_mode: resb 1
+verify_ready: resb 1
+show_stats: resb 1
+%else
+%define generation_done success
+%endif
 section .text
 global _start
 _start:
@@ -233,6 +247,10 @@ _start:
     OPTION model_opt,.model
     OPTION ple_gguf_opt,.ple_gguf
     OPTION no_mtp_opt,.no_mtp
+%ifdef SPEC_NGRAM
+    OPTION ngram_opt,.ngram
+    OPTION stats_opt,.stats
+%endif
     OPTION serve_abi_opt,.serve_abi
     OPTION gpu_opt,.gpu
     OPTION inspect_opt,.inspect
@@ -361,6 +379,14 @@ _start:
     call next_option
     mov [ple_path],rdi
     jmp .options
+%ifdef SPEC_NGRAM
+.ngram:
+    mov byte [ngram_mode],1
+    jmp .options
+.stats:
+    mov byte [show_stats],1
+    jmp .options
+%endif
 .no_mtp:
     mov byte [mtp_disabled],1
     jmp .options
@@ -407,6 +433,9 @@ _start:
     jmp tokenize_only
 .inference:
     call graph_init
+%ifdef SPEC_NGRAM
+    call ngram_init
+%endif
     call tokenizer_init
     mov edi,[device]
     cmp edi,-1
@@ -438,14 +467,14 @@ _start:
     cmp byte [token_mode],1
     je .numbers
     call run_turn
-    jmp success
+    jmp generation_done
 .numbers:
     cmp dword [temperature],0
     jne sample_numbers
     mov r15,[gen_count]
 .generate:
     test r15,r15
-    jz success
+    jz generation_done
     mov edi,[first_id]
     call decode_step_and_head
     mov [first_id],eax
@@ -455,6 +484,12 @@ _start:
     call sys_write_str
     dec r15
     jmp .generate
+%ifdef SPEC_NGRAM
+generation_done:
+    cmp byte [show_stats],0
+    je success
+    call chat_loop.print_stats
+%endif
 success:
     xor edi,edi
     mov eax,231
