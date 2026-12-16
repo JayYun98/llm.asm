@@ -60,6 +60,9 @@ def exercise(exe, model, replay):
         exchange(BEGIN, ERROR, bytes(8) + b"x" * 65537)
         calls += 1
     begin(full, ids)
+    # Close stdin just after the first piece, while lookahead is outstanding.
+    begin(b"abc", [261], limit=2)
+    exchange(NEXT, TOKEN, answer=b"abc")
     result = subprocess.run([exe, model], input=tx, capture_output=True,
                             check=True, timeout=15)
     if result.stdout != rx:

@@ -12,6 +12,7 @@ mtp_ready: db 0
 ctrl: dq 0
 state_va: dq mock_state
 sequence: dq 0
+completed: dq 0
 mock_state: dq 0,0
 %endif
 section .bss
@@ -34,7 +35,7 @@ counted_encode:
     jmp encode_raw
 %define encode_raw counted_encode
 %ifdef ABI_AHEAD
-; Both greedy, non-final replies must have work in flight before
+; Greedy, non-final replies must have work in flight before
 ; detokenization. Sampled and final pieces must not.
 check_piece:
     xor ecx,ecx
@@ -89,6 +90,9 @@ gpu_wait_u64:
     jne fail
     cmp rsi,[sequence]
     jne fail
+    inc qword [completed]
+    cmp rsi,[completed]
+    jne fail
     mov dword [mock_state+12],32
 %endif
     mov eax,32
@@ -101,7 +105,8 @@ success:
 %ifdef ABI_AHEAD
     cmp byte [abi_inflight],0
     jne fail
-    cmp qword [sequence],2
+    ; NEXT, CANCEL and EOF must each wait for their own submission.
+    cmp qword [completed],3
     jne fail
 %endif
     xor edi,edi
