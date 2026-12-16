@@ -1,3 +1,8 @@
+%ifdef Q4_BATCH_BODY
+%ifndef Q4_BATCH_HEAD
+    %error Q4_BATCH_BODY requires Q4_BATCH_HEAD
+%endif
+%endif
 %ifdef Q4_BATCH_HEAD
 %ifndef Q4_MIXED
     %error Q4_BATCH_HEAD requires Q4_MIXED

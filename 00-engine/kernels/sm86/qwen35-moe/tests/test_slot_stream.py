@@ -40,19 +40,23 @@ def run(args, stderr=None):
     return replies
 
 
-def compare_heads(base, pair, args):
+def compare_heads(base, pair, args, body=False):
     reference = run([base, *args])
     with tempfile.TemporaryFile() as trace:
         actual = run([pair, *args], trace)
         trace.seek(0)
-        assert trace.read().count(b'Q4_BATCH_HEAD k_gemm_q6_k_q8_1_b2 completed batch=2') == 1
+        log = trace.read()
+        assert log.count(b'Q4_BATCH_HEAD k_gemm_q6_k_q8_1_b2 completed batch=2') == 1
+        if body:
+            marker = b'Q4_BATCH_BODY completed batch=2 layers=40 q5k=60 q8_dp4a=70 q6k=80'
+            assert log.count(marker) == 1, log[-1024:]
     assert any(len(ids) == 2 and ids[0] != ids[1] for ids, _ in reference)
     assert actual == reference, (actual, reference)
     print('Paired decode and solo continuation match the mixed baseline')
 
 
 if __name__ == '__main__':
-    if sys.argv[1] == 'compare-heads':
-        compare_heads(sys.argv[2], sys.argv[3], sys.argv[4:])
+    if sys.argv[1] in ('compare-heads', 'compare-body'):
+        compare_heads(sys.argv[2], sys.argv[3], sys.argv[4:], sys.argv[1] == 'compare-body')
     else:
         run(sys.argv[1:])

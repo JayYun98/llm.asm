@@ -2681,6 +2681,13 @@ ab_pack_gemm:
 ;   R8  = scale_va (for bit1), R9D = prefer_4w (1 = use 4w when K>=1024 & Q8_0)
 ; Uses turbo 128-thread Zero-I2FP kernels for Q8_0, Q4_K, Q6_K, F32; fallback otherwise.
 emit_fast_gemv:
+%ifdef Q4_BATCH_BODY
+    cmp byte [body_baking],0
+    je .normal
+    cmp qword [batch],2
+    je emit_body_projection
+.normal:
+%endif
     push rbx
     push r12
     push r13
@@ -3976,6 +3983,9 @@ d7_gu_rank_ok:
 %endif
 %endif
 
+%ifdef Q4_BATCH_BODY
+%include "host_batch_body.inc"
+%endif
 ; ============================================================================
 ; Emit the complete trunk forward pass QMDs for current [batch] and
 ; RDI = ids_va (state_va for persistent decode, token_ids_va for dynamic).
@@ -3990,6 +4000,12 @@ emit_forward_layers:
     mov byte [d2_shared_gu_done],0
 %endif
     call emit_embed
+%ifdef Q4_BATCH_BODY
+    cmp byte [body_baking],0
+    je .one_embed
+    call body_embed_peer
+.one_embed:
+%endif
     cmp byte [is_qwen4],0
     je .emb_q35
     ARG64_AT 0x00,[sx]
@@ -4035,7 +4051,14 @@ emit_one_layer:
     je .q35_attn_norm
     cmp r12,1
     jne .q4_no_ple
+%ifdef Q4_BATCH_BODY
+    BODY_SPLIT ple
+.ple_slot:
+%endif
     call emit_ple_block
+%ifdef Q4_BATCH_BODY
+    BODY_JOIN ple,.ple_slot
+%endif
 .q4_no_ple:
     mov rdi,[sR]
     mov rsi,[r13+HC_AN]
@@ -4259,6 +4282,9 @@ emit_one_layer:
     call emit_fast_gemv
 
 .dn_conv:
+%ifdef Q4_BATCH_BODY
+    BODY_SPLIT gdn
+%endif
     cmp byte [mtp_verify_snap],0
     je .dn_conv_normal
     call qwen4_emit_gdn_snap
@@ -4676,6 +4702,9 @@ emit_one_layer:
     OP_EX edi,[hvalue],128,32,1024
 .dn_norm_done:
 .dn_sn_done:
+%ifdef Q4_BATCH_BODY
+    BODY_JOIN gdn,.dn_conv_normal
+%endif
 
     ; ssm_out + fused residual add directly into sx (or HC write for Qwen4)!
     mov rdi,[r13+SO]
@@ -4825,6 +4854,10 @@ emit_one_layer:
     call emit_fast_gemv
 
 .fa_qk_rope:
+%ifdef Q4_BATCH_BODY
+    BODY_SPLIT attn
+.fa_slot:
+%endif
 %ifdef SASS_SM120
 %ifndef NO_D8_QKNORM_IN_ATTN
 %ifndef NO_D2_INLINE_Q8
@@ -4963,7 +4996,18 @@ emit_one_layer:
 .fa_attn_dec:
     cmp qword [batch],4
     ja .fa_vector
+%ifdef Q4_BATCH_BODY
+    cmp byte [body_baking],0
+    je .fa_position
+    mov eax,[slot_current]
+    cmp byte [body_stripes+rax],1
+    jmp .fa_geometry
+.fa_position:
+%endif
     cmp qword [position],STRIPE_POSITION
+%ifdef Q4_BATCH_BODY
+.fa_geometry:
+%endif
     jb .fa_vector
     cmp qword [hdim],256
     jne .fa_vector
@@ -5097,6 +5141,9 @@ emit_one_layer:
     call launch_ex
 
 .fa_wo:
+%ifdef Q4_BATCH_BODY
+    BODY_JOIN attn,.fa_slot
+%endif
 
     ; WO + fused residual add directly into sx (or HC write for Qwen4)!
     mov rdi,[r13+WO]
@@ -5189,6 +5236,9 @@ emit_one_layer:
     call emit_rmsnorm
 %endif
 .ffn_norm_done:
+%ifdef Q4_BATCH_BODY
+    BODY_SPLIT ffn
+%endif
 
     cmp qword [experts],0
     jne .moe
@@ -6503,6 +6553,9 @@ emit_one_layer:
     call emit_hc_write
 
 .next_layer:
+%ifdef Q4_BATCH_BODY
+    BODY_JOIN ffn,.moe
+%endif
 %ifdef PROFILE_QMD
     mov dword [profile_group],0
 %endif
@@ -6655,6 +6708,16 @@ emit_argmax_from:
 
 ; Build a reusable single-submit graph for the current attention geometry.
 build_decode_graph:
+%ifdef Q4_BATCH_BODY
+    ; Match each slot's baked attention path, including after a reset.
+    mov eax,[slot_current]
+    cmp qword [position],STRIPE_POSITION
+    setae byte [body_stripes+rax]
+    cmp byte [body_enabled],0
+    je .solo
+    mov qword [batch_head_tail],0
+.solo:
+%endif
     cmp qword [position],DECODE_LONG_POSITION
     setae byte [dec_long]
     mov rax,[dec_pool]

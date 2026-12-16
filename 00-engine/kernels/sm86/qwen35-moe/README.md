@@ -203,3 +203,43 @@ make BUILD=mixed SASS_DEFINES=-DQ4_MIXED
 python3 -B tests/test_slot_stream.py compare-heads mixed/qwen35 pair/qwen35 \
   -m main.gguf --ple-gguf ple.gguf --gpu 0 --no-think --kv-fp16
 ```
+
+### Pair Qwen4body projections on SM86 and SM89
+
+Add `-DQ4_BATCH_BODY` to the paired head build for the Qwen4-35B-A3B
+UD-IQ4_XS layout. Two simultaneous decode rows use one persistent graph
+with a 4 MiB QMD pool. Q5_K and Q6_K share one weight block per warp.
+Q8_0 quantizes both inputs together, then selects the activation row
+and its scales by grid Y. Each row keeps the single-token DP4A order.
+
+| Paired projection | Layers | Two-row launches per step |
+| --- | ---: | ---: |
+| Q5_K GDN QKV and gate | 30 | 60 |
+| Planar Q8_0 full attention Q, K, V | 10 | 30 |
+| Planar Q8_0 SSM or attention output | 40 | 40 |
+| Q6_K attention and FFN hyper-connection up | 40 | 80 |
+
+The separate Q6_K vocabulary projection follows these 210 launches.
+HC down/inject, alpha/beta and the output mixer use ordinary row grids.
+Embedding, PLE, recurrent updates, KV attention, routing and experts run
+per slot. Solo and prefill work use the original graphs. Other body layouts
+fall back to head pairing when eligible. `--prefill-hmma` disables both.
+
+```sh
+make BUILD=body SASS_DEFINES="-DQ4_MIXED -DQ4_BATCH_HEAD -DQ4_BATCH_BODY -DQ4_BATCH_TRACE" verify
+nm -n body/kernels.o > body/syms
+python3 -B tests/check_batch_body.py body
+python3 -B tests/check_batch_head.py body
+make BUILD=head SASS_DEFINES="-DQ4_MIXED -DQ4_BATCH_HEAD"
+python3 -B tests/test_slot_stream.py compare-body head/qwen35 body/qwen35 \
+  -m main.gguf --ple-gguf ple.gguf --gpu 0 --no-think --kv-fp16
+```
+
+The first two tests emulate the assembled kernels. The last command needs
+a GPU and both weight files. It compares slot IDs, token IDs and live masks,
+including a solo step after cancellation. It requires the following stderr
+line once, after the first paired completion fence:
+
+```text
+Q4_BATCH_BODY completed batch=2 layers=40 q5k=60 q8_dp4a=70 q6k=80
+```

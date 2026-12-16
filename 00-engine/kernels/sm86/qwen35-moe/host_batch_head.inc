@@ -17,6 +17,42 @@ section .text
 ; The first 2 MiB of the 4 MiB logits allocation fit two rows at max vocab.
 ; Keep the two HC outputs above them, outside scratch reused by the peer.
 %define BATCH_INPUT (2<<20)
+%ifdef Q4_BATCH_BODY
+bake_batch_body:
+    mov eax,[slot_current]
+    push rax
+    xor edi,edi
+    call slot_select
+    mov rax,[batch_head_pool]
+    mov [target_pool],rax
+    mov qword [pending],0
+    mov dword [body_q5],0
+    mov dword [body_q8],0
+    mov dword [body_q6],0
+    mov byte [body_baking],1
+    mov qword [batch],1
+    mov rdi,[state_va]
+    call emit_forward_layers
+    mov rdi,[sR]
+    mov rsi,[out_hc_norm]
+    mov rdx,[out_hc_down]
+    mov rcx,[out_hc_up]
+    xor r8d,r8d
+    mov r9,[logits]
+    add r9,BATCH_INPUT
+    call emit_hc_read
+    mov byte [body_baking],0
+    mov qword [batch],1
+    pop rdi
+    call slot_select
+    cmp dword [body_q5],60
+    jne bad_shape
+    cmp dword [body_q8],70
+    jne bad_shape
+    cmp dword [body_q6],80
+    jne bad_shape
+    jmp bake_batch_head.quantize
+%endif
 emit_slot_head_input:
     mov eax,[slot_current]
     imul rax,[dim]
@@ -38,12 +74,29 @@ emit_slot_head_input:
 
 ; Quantize the two rows together. Q8_1 blocks never straddle a row.
 bake_batch_head:
+%ifdef Q4_BATCH_BODY
+    call body_supported
+    test eax,eax
+    jz .head_only
+    ; Both slots must finish staging (and any geometry rebuild) before
+    ; baking this graph. launch_ex caps the host image at 4096 QMDs.
+    mov edi,4<<20
+    mov esi,2|8|16
+    call alloc_checked
+    mov [batch_head_pool],rax
+    mov byte [body_enabled],1
+    ret
+.head_only:
+%endif
     mov edi,6*1024
     mov esi,2|8|16
     call alloc_checked
     mov [batch_head_pool],rax
     mov [target_pool],rax
     mov qword [pending],0
+%ifdef Q4_BATCH_BODY
+.quantize:
+%endif
     mov qword [decode_q_input],0
     mov rdi,[logits]
     add rdi,BATCH_INPUT
@@ -84,6 +137,17 @@ bake_batch_head:
 ; Both normal HC tails already have DEP0 enabled. Splice before either
 ; single-row quantizer, then restore the adjacent successors after the fence.
 submit_batch_head:
+%ifdef Q4_BATCH_BODY
+    cmp byte [body_enabled],0
+    je .head_only
+    cmp qword [batch_head_tail],0
+    jne .ready
+    call bake_batch_body
+.ready:
+    mov rdi,[batch_head_pool]
+    jmp .submit
+.head_only:
+%endif
     mov ecx,[slot_current]
     mov rdx,[batch_cut+rcx*8]
     xor ecx,1
@@ -94,12 +158,19 @@ submit_batch_head:
     mov rax,[batch_head_pool]
     shr rax,8
     mov [rdx+QMD_DEP0_PTR_OFF],eax
+%ifdef Q4_BATCH_BODY
+.submit:
+%endif
     mov rax,[batch_head_tail]
     mov rsi,[sequence]
     mov [rax+104],rsi
     sfence
     mov byte [dec_inv_all],1
     call submit_decode_and_wait
+%ifdef Q4_BATCH_BODY
+    cmp byte [body_enabled],0
+    jne .completed
+%endif
     mov edx,2
 .restore:
     mov rcx,[batch_cut+rdx*8-8]
@@ -108,10 +179,22 @@ submit_batch_head:
     mov [rcx+QMD_DEP0_PTR_OFF],eax
     dec edx
     jnz .restore
+%ifdef Q4_BATCH_BODY
+.completed:
+%endif
 %ifdef Q4_BATCH_TRACE
     cmp byte [batch_traced],0
     jne .done
     mov byte [batch_traced],1
+%ifdef Q4_BATCH_BODY
+    cmp byte [body_enabled],0
+    je .trace_head
+    mov edi,2
+    mov esi,body_msg
+    mov edx,body_msg_len
+    call sys_write_all
+.trace_head:
+%endif
     mov edi,2
     mov esi,batch_msg
     mov edx,batch_msg_len
