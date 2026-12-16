@@ -335,8 +335,9 @@ KERNEL %1
 %if Q8_PLANAR == 3
     ; R15 = CTA.Y * K from the single-matrix path. Q8_1 uses one byte
     ; per element and one eight-byte scale/sum pair per 32 elements.
-    S_IMAD_WIDE_U32_I R8, R15, 1, R8, CTRL_ALU(6)
+    ; Let the lane offset in R8:R9 retire before adding the row offset.
     S_SHF_R_U32_I R14, R15, 2, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I R8, R15, 1, R8, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I R26, R14, 1, R26, CTRL_ALU(6)
 %endif
     S_SHF_R_U32_I R3, R3, 10, CTRL_ALU(6)

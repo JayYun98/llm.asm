@@ -131,6 +131,10 @@ body_supported:
     BODY_ROWS %1,sub
     xor edi,edi
     call slot_select
+%ifidni %1,ffn
+    ; Both rows write sgate at the same address, with different values.
+    mov qword [decode_q_input],0
+%endif
     jmp %2
 %%both:
     mov qword [batch],2
