@@ -54,6 +54,15 @@ The process retains up to 128 KiB of raw prompt data. Use one process per
 trust boundary. Run `python3 -B tests/test_serve_replay.py` without a GPU
 to compare prefill IDs, encoder calls and reply bytes with the default path.
 
+## Optional SM86 decode graph boundary
+
+Build with `make BUILD=build/early SASS_DEFINES=-DSM86_EARLY_DECODE` to
+rebuild the decode graph at the split-K attention boundary (position 512)
+instead of 1024, including when rewinding across it. This can improve
+mid-context decode throughput, but the different reduction order can
+change greedy token IDs. Leave it off for the default output. SM120
+already uses the stripe boundary.
+
 ## Optional SM120 DeltaNet tails
 
 Build with `make BUILD=build/wy-tail SASS_DEFINES="-DSASS_SM120 -DWY_MASK_TAIL"`
