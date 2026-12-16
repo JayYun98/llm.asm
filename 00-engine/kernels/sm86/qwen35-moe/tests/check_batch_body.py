@@ -8,6 +8,29 @@ import numpy as np
 from sass_emu import Kernels, Memory
 
 
+def check_q8_addresses(kernels, image):
+    """The functional emulator does not model SM86 IMAD latency."""
+    pc = kernels.syms['k_gemm_q8_dp4a_b2']
+    cycle = 0
+    written, gaps = {}, {}
+    while (ins := kernels.code[pc]).op != 'LDG':
+        if ins.op == 'BRA':
+            written.clear()
+        elif ins.op == 'IMAD' and 'WIDE' in ins.mods:
+            dst, _, _, base = ins.ops
+            if base in written:
+                delay = cycle - written[base]
+                assert delay >= 5, (hex(pc), base, delay, ins.text)
+                gaps[base] = delay
+            written[dst] = cycle
+        ctrl, = struct.unpack_from('<Q', image, pc + 8)
+        cycle += (ctrl >> 41) & 15
+        pc += 16
+    # Require coverage for both the activation and scale address chains.
+    assert {'R8', 'R26'} <= gaps.keys(), gaps
+    print('paired Q8 address delays (cycles):', gaps)
+
+
 def check(kernels, kind, width, rows, zero=None):
     rng = np.random.default_rng(width + rows)
     if kind == 'q5':
@@ -62,6 +85,7 @@ def check(kernels, kind, width, rows, zero=None):
 if __name__ == '__main__':
     build = Path(sys.argv[1])
     kernels = Kernels(build / 'sm86.dis', build / 'syms')
+    check_q8_addresses(kernels, (build / 'sm86.bin').read_bytes())
     check(kernels, 'q5', 2048, 7)
     check(kernels, 'q5', 256, 4, zero=0)
     check(kernels, 'q5', 768, 1, zero=1)
