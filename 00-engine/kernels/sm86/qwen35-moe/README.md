@@ -135,3 +135,22 @@ For hardware verification, send the same greedy BEGIN twice in one process,
 consuming NEXT through END each time. Check the second READY for a full hit
 and compare every TOKEN frame with a stock cold run using identical MTP,
 context and prefill options.
+
+## Bounded GPU top-k and nucleus sampling (SM86/89)
+
+Use `make BUILD=lists SASS_DEFINES="-DRESIDENT_TOP2 -DRESIDENT_LISTS" verify`
+and CLI flags such as `--no-mtp --temp 0.7 --top-k 40 --top-p 0.9 --seed 42`.
+For `1 <= k <= min(64, vocab)`, 512 warps rank up to 512 logits each
+by score then ID. Sixteen warps merge 32 sorted lists each.
+A final warp emits k pairs of score bits and token ID. The host reads
+only these pairs (320 bytes at k=40), recovers each FP32 score and uses
+the existing FP64 temperature, nucleus and seeded draw code. The three
+passes run in the decode graph. Add `-DRESIDENT_TRACE` to log the
+first prompt's separate passes. This changes first-token timing.
+
+The serving ABI, repeat penalties and unsupported k values use the
+host path. The temperature limits above apply. If the scratch allocation
+fails, the CLI continues with host sampling.
+
+Run `make test-resident-lists` to check device list ordering and compare
+host draws and RNG state with full-vocabulary sampling for k=1..64.

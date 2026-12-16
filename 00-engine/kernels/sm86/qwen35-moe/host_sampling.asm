@@ -105,6 +105,41 @@ sample_sift:
 
 %ifdef RESIDENT_TOP2
 extern k_top2_pairs,k_top2_draw
+%ifdef RESIDENT_LISTS
+extern k_rank_lists,k_merge_lists,k_final_list
+%define MERGED_LISTS (512*64*8)
+%define DRAW_STATE (MERGED_LISTS + 16*64*8)
+
+%macro LIST_TRACE 1
+%ifdef RESIDENT_TRACE
+    lea rsi,[%%msg]
+    mov edx,%%end-%%msg
+    mov edi,2
+    mov eax,1
+    syscall
+    jmp %%end
+%%msg: db %1,10
+%%end:
+%endif
+%endmacro
+
+; Split the first chat head at QMD boundaries only in trace builds.
+; Never submit the persistent graph while constructing it.
+%macro LIST_PHASE 1
+%ifdef RESIDENT_TRACE
+    mov rax,[target_pool]
+    cmp rax,[qmd_pool]
+    jne %%skip
+    cmp byte [resident_seen],0
+    jne %%skip
+    call flush_graph
+    LIST_TRACE %1
+%%skip:
+%endif
+%endmacro
+%else
+%define DRAW_STATE 4096
+%endif
 section .bss
 alignb 8
 resident_pairs: resq 1
@@ -119,10 +154,19 @@ init_resident_top2:
     jne .done
     cmp byte [bench_mode],0
     jne .done
+%ifdef RESIDENT_LISTS
+    mov eax,[sample_k]
+    dec eax
+    cmp eax,63
+    ja .done
+    cmp eax,[vocab]
+    jae .done
+%else
     cmp dword [sample_k],2
     jne .done
     cmp dword [sample_p],0x3f800000
     jne .done
+%endif
     cmp dword [repeat_penalty],0x3f800000
     jne .done
     cmp qword [vocab],2
@@ -131,25 +175,57 @@ init_resident_top2:
     jb .done
     cmp dword [temperature],0x45800000
     ja .done
-    mov edi,8192                     ; 256 sorted pairs, then private RNG state
+    mov edi,DRAW_STATE+4096
     mov esi,2|16
     call gpu_alloc
     test rax,rax
     jz .done
     mov [resident_pairs],rax
+%ifndef RESIDENT_LISTS
     mov rdx,[rng_state]
-    mov [rax+4096],rdx
+    mov [rax+DRAW_STATE],rdx
     sfence
+%endif
+%ifdef RESIDENT_LISTS
+    LIST_TRACE 'resident list GPU selected'
+    ret
 .done:
+    LIST_TRACE 'resident list disabled'
+%else
+.done:
+%endif
     ret
 
 ; Replace both argmax passes inside the persistent graph, or append to prefill.
 emit_resident_top2:
     mov dword [grid_y],1
     mov dword [grid_z],1
+%ifdef RESIDENT_LISTS
+    LIST_PHASE 'resident list head complete'
+%endif
     ARG64_AT 0,[logits]
     ARG64_AT 8,[resident_pairs]
     ARG32_AT 16,[vocab]
+%ifdef RESIDENT_LISTS
+    ARG32_AT 20,[sample_k]
+    ; Rank reaches R39. Reserve the SM86 QMD margin.
+    OP_EX k_rank_lists,512,32,48,1024
+    LIST_PHASE 'resident list rank complete'
+    ARG64_AT 0,[resident_pairs]
+    add rax,MERGED_LISTS
+    mov [args+8],rax
+    ARG32_AT 20,[sample_k]
+    OP_EX k_merge_lists,16,32,32,1024
+    LIST_PHASE 'resident list merge complete'
+    mov rax,[resident_pairs]
+    add rax,MERGED_LISTS
+    mov [args],rax
+    add rax,16*64*8
+    mov [args+8],rax
+    ARG32_AT 20,[sample_k]
+    OP_EX k_final_list,1,32,32,1024
+    ret
+%else
     OP_EX k_top2_pairs,256,128,32,1024
     ARG64_AT 0,[resident_pairs]
     mov rax,[ctrl]
@@ -185,26 +261,73 @@ resident_result:
 .uncertain:
     ; The kernel deliberately left its state unadvanced. Replay exactly once.
     mov rdx,[resident_pairs]
-    mov rax,[rdx+4096]
+    mov rax,[rdx+DRAW_STATE]
     mov [rng_state],rax
     call sample_logits.cpu
     mov rdx,[resident_pairs]
     mov rcx,[rng_state]
-    mov [rdx+4096],rcx
+    mov [rdx+DRAW_STATE],rcx
     sfence
     ret
+%endif
 %endif
 
 sample_logits:
 %ifdef RESIDENT_TOP2
     cmp qword [resident_pairs],0
+%ifdef RESIDENT_LISTS
+    jne .lists
+    jmp .cpu
+.lists:
+    push r12
+    push r13
+    push r14
+    push r15
+    lea r12,[sample_logit_buf]
+    mov r13d,[sample_k]
+    ; The device returns K sorted (inverted sort key, token ID) pairs.
+    ; Rotate and invert for the host max heap. A sorted list is already
+    ; a heap. Zero-extend the ID before indexing the host logit array.
+    mov rsi,[resident_pairs]
+    add rsi,DRAW_STATE
+    xor ecx,ecx
+.unpack:
+    mov rdx,[rsi+rcx*8]
+    mov eax,edx
+    ror rdx,32
+    cmp edx,[vocab]
+    jae .fallback
+    test eax,eax
+    js .negative_key
+    xor eax,0x7fffffff
+.negative_key:
+    mov edi,edx
+    mov [r12+rdi*4],eax
+    not rdx
+    mov [sample_heap+rcx*8],rdx
+    inc ecx
+    cmp ecx,r13d
+    jb .unpack
+    mov r8d,r13d
+%ifdef RESIDENT_TRACE
+    mov byte [resident_seen],1
+%endif
+    jmp .ready
+.fallback:
+    LIST_TRACE 'resident list invalid candidate'
+    jmp .all_logits
+%else
     jne resident_result
+%endif
 .cpu:
 %endif
     push r12
     push r13
     push r14
     push r15
+%ifdef RESIDENT_LISTS
+.all_logits:
+%endif
     mov rdi,[stage]
     mov rsi,[logits]
     mov rdx,[vocab]
