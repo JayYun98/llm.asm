@@ -36,7 +36,7 @@ def exercise(exe, model, replay):
     exchange(NEXT, TOKEN, answer=b"abc")
     exchange(NEXT, TOKEN, answer=b" ")
     exchange(NEXT, END)
-    begin(b"abd", [260, 100])
+    begin(b"abd", [260, 100], limit=2)
     exchange(NEXT, TOKEN, answer=b"ab")
     exchange(CANCEL, ACK)
     exchange(NEXT, ERROR)
@@ -77,15 +77,17 @@ def main():
         fixture(model, (0, 0, 1))
         exe = Path(tmp) / "serve"
         obj = Path(tmp) / "host.o"
-        for replay in (False, True):
+        for replay, ahead in ((False, False), (True, False), (False, True), (True, True)):
             flags = ["-DSERVE_REPLAY"] if replay else []
+            if ahead:
+                flags.append("-DABI_AHEAD")
             subprocess.check_call(["nasm", "-Werror", "-felf64", "-I./",
                                    "-I../../../../shared/", "-I../../../runtime/http-server/",
                                    *flags, "tests/serve_replay.asm", "-o", obj])
             subprocess.check_call(["ld", "-z", "noexecstack", "-o", exe, obj,
                                    "build/syscalls.o", "build/tokenizer.o", "build/pretok.o"])
             calls = exercise(exe, model, replay)
-            print("replay" if replay else "baseline", calls, "encodes; IDs and replies matched")
+            print(flags or "baseline", calls, "encodes; IDs and replies matched")
 
 
 if __name__ == "__main__":

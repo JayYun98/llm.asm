@@ -42,6 +42,14 @@ Decode reuses a persistent on-device graph with a single submission per token. C
 
 Chat accepts one user message per line. `/stats` prints the position, capacity, layer counts and allocated state bytes. `/clear` resets the conversation and recurrent state. `/quit` exits. The default template opens a reasoning block. `--no-think` closes it before generation. `--raw` accepts preformatted text and Qwen control tokens.
 
+## Greedy pipe lookahead
+
+Build with `SASS_DEFINES=-DABI_AHEAD`. The engine can submit one more
+greedy step before detokenizing and writing the current piece.
+It fences before processing any new command, including cancellation and
+EOF. Cancellation can waste one step. MTP and sampling stay synchronous.
+Run `python3 -B tests/test_serve_replay.py` for the host protocol test.
+
 ## Repeat a raw serving prompt
 
 Build with `make BUILD=build/replay SASS_DEFINES=-DSERVE_REPLAY` and use

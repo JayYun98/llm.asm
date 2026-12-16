@@ -6656,7 +6656,8 @@ build_decode_graph:
     ret
 
 ; Fast single-token decode + argmax in ONE BAR0 doorbell ring!
-; EDI = input token ID -> returns EAX = next greedy token ID.
+; EDI = input token ID. Synchronous calls return the next greedy ID in EAX.
+; With abi_inflight set, NEXT reads the ID after the completion fence.
 decode_step_and_head:
     mov eax,edi
     cmp rax,[vocab]
@@ -6698,12 +6699,19 @@ decode_step_and_head:
     mov rax,[sR]
 .dec_hi:
     mov [head_in],rax
+%ifdef ABI_AHEAD
+    cmp byte [abi_inflight],0
+    jne .await_next
+%endif
 %ifdef SASS_SM120
     mov rdx,[ctrl]
     mov eax,[rdx+0x300c]            ; winning token ID from GPU (sysmem, zero BAR read!)
 %else
     mov rdx,[state_va]
     mov eax,[rdx+12]                ; winning token ID from GPU!
+%endif
+%ifdef ABI_AHEAD
+.await_next:
 %endif
     ret
 .capacity:
