@@ -57,6 +57,16 @@ ifeq (,$(shell grep -l 'k_gemm_q6_k_q8_1_b2' base_kernels/kernels_q4k_dp4a_sm86.
 $(error Q4_BATCH_HEAD needs the two-row Q6_K kernel; omit it for chained decode)
 endif
 endif
+.PHONY: test-slot-prompt
+test-slot-prompt:
+	$(MAKE) BUILD=$(BUILD)/turn SASS_DEFINES="-DQ4_MIXED -DQ4_HTTP" $(BUILD)/turn/slot-prompt
+	PYTHONPATH=tests python3 -B -c "from pathlib import Path; from test_model import fixture; fixture(Path('$(BUILD)/turn/slot.gguf'), (12,12,13))"
+	$(BUILD)/turn/slot-prompt $(BUILD)/turn/slot.gguf
+
+$(BUILD)/slot-prompt: tests/slot_prompt.asm $(BUILD)/qwen35
+	$(ASM) -o $@.o $<
+	ld -static -nostdlib -z noexecstack -e check_slot_prompt -o $@ $@.o $(filter-out $(BUILD)/main.o,$(OBJS)) $(BUILD)/scheduler.o
+
 .PHONY: test-slot-replay
 test-slot-replay: test-slots
 	nasm -Werror -f elf64 -DTRACE_TURNS -I../../../runtime/http-server/ -o $(BUILD)/slot-base.o tests/slot_http.asm
