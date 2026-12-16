@@ -228,3 +228,23 @@ make BUILD=mixed SASS_DEFINES=-DQ4_MIXED
 python3 -B tests/test_slot_stream.py compare-heads mixed/qwen35 pair/qwen35 \
   -m main.gguf --ple-gguf ple.gguf --gpu 0 --no-think --kv-fp16
 ```
+
+## Reusable KV blocks (SM86/89)
+
+Build with `make BUILD=blocks SASS_DEFINES="-DQ4_MIXED -DQ4_BLOCKS"`
+and run `--slot-stream --slots 16 --kv-fp16 --no-think`. The allocator
+uses the same slot limit as the scheduler. For single-request use,
+disable MTP with `--no-mtp`. This allocator is exclusive with `PAGED_KV`.
+
+Each 256-token block holds both planes of every attention layer. A stable
+per-slot table allows the decode graph to follow noncontiguous blocks.
+One-block prefill can still use flash attention. Longer prefill uses the
+per-query kernel. A finished or canceled request returns all its blocks
+to the process pool after the last fence. Live requests never share blocks.
+The pool retains its high-water allocation until process exit.
+
+Run the allocator fixture with `nasm -Werror -felf64 tests/test_kv_blocks.asm -o blocks.o`,
+`ld -z noexecstack blocks.o -o check-blocks` and `./check-blocks`.
+For shuffled GPU addresses, build a default and an enabled directory with
+`make verify`, save `nm -n kernels.o > syms` in each, then run
+`python3 -B tests/test_blocks.py default blocks`.

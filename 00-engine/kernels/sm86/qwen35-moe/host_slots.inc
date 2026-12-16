@@ -1,11 +1,5 @@
 %include "../../../runtime/scheduler/scheduler_abi.inc"
-%define SLOT_MAX 16
-%ifdef SASS_SM120
-%define SLOT_MAX 2
-%endif
-%ifdef Q4_BATCH_HEAD
-%define SLOT_MAX 2
-%endif
+%include "slot_limit.inc"
 
 section .rodata
 slots_opt: db '--slot-stream',0
@@ -494,6 +488,11 @@ slot_emit:
     ret
 .retire:
 slot_release:
+%ifdef Q4_BLOCKS
+    push rdi
+    call kv_release
+    pop rdi
+%endif
     btr [slot_live],edi
     mov esi,edi
     mov rdi,[slot_arena]

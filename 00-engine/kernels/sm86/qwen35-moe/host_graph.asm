@@ -1023,10 +1023,33 @@ graph_alloc:
     jmp graph_alloc_frequencies
 allocate_history:
 %endif
+%ifdef Q4_BLOCKS
+%ifdef SASS_SM120
+    %error Q4_BLOCKS requires SM86/89
+%endif
+%ifdef PAGED_KV
+    %error Choose one KV allocator
+%endif
+    call kv_setup
+%endif
     xor r12d,r12d
     lea r13,[layers]
     lea r14,[state_ptrs]
 .layer:
+%ifdef Q4_BLOCKS
+    cmp qword [r13+QKV],0
+    jne .recurrent
+    call kv_slot
+    mov rdx,[kv_table+rax*8]
+    mov rax,r12
+    shl rax,12
+    add rax,rdx
+    mov [r14],rax
+    add rax,2048
+    mov [r14+8],rax
+    jmp .allocated
+.recurrent:
+%endif
     mov rdi,[kv_bytes]
     mov r15,rdi
     cmp qword [r13+QKV],0
@@ -1039,6 +1062,9 @@ allocate_history:
     mov rdi,r15
     call alloc_state
     mov [r14+8],rax
+%ifdef Q4_BLOCKS
+.allocated:
+%endif
     inc r12
     add r13,320
     add r14,16
@@ -1083,6 +1109,11 @@ graph_alloc_frequencies:
     jmp build_decode_graph
 
 clear_state:
+%ifdef Q4_BLOCKS
+    call kv_slot
+    mov edi,eax
+    call kv_release
+%endif
     mov qword [position],0
     mov rdi,[stage]
     xor eax,eax
@@ -4908,6 +4939,20 @@ emit_one_layer:
     jne .fa_attn_dec
     cmp qword [batch],16
     jb .fa_attn_dec
+%ifdef Q4_BLOCKS
+    ; A one-block prefill can still use the unmodified flash kernels.
+    mov rax,[position]
+    add rax,[batch]
+    cmp rax,256
+    ja .fa_vector
+    sfence
+    mov rax,[r14]
+    mov rcx,[rax]
+    mov [args+8],rcx
+    mov rax,[r14+8]
+    mov rcx,[rax]
+    mov [args+16],rcx
+%endif
     ARG32_AT 0x40,[batch]
     mov eax,[batch]
     add eax,15
@@ -6702,6 +6747,12 @@ decode_step_and_head:
     inc rcx
     cmp rcx,[max_seq]
     ja .capacity
+%ifdef Q4_BLOCKS
+    push rax
+    mov rdi,rcx
+    call kv_blocks_cover
+    pop rax
+%endif
     mov rdx,[state_va]
     mov [rdx],eax                   ; state[0] = token_id
     mov ecx,[position]
@@ -6780,6 +6831,14 @@ forward:
     add rax,rdx
     cmp rax,[max_seq]
     ja .capacity
+%ifdef Q4_BLOCKS
+    push rsi
+    push rdx
+    mov rdi,rax
+    call kv_blocks_cover
+    pop rdx
+    pop rsi
+%endif
 
     cmp byte [is_qwen4],0
     je .fwd_no_ple
@@ -7129,3 +7188,7 @@ d3_router_emit:
 %endif
 %endif
 %include "host_qwen4.asm"
+
+%ifdef Q4_BLOCKS
+%include "kv_blocks.inc"
+%endif

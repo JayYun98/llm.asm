@@ -1,0 +1,136 @@
+; Physical blocks are leased to one live request at a time. Each spans
+; 256 consecutive token rows in every attention layer, K followed by V.
+; [state_ptrs] points at the slot's stable VRAM pointer table, not the data.
+%define KV_NBLOCKS 256               ; 65536 positions per slot
+%ifdef Q4_MIXED
+%include "slot_limit.inc"
+%define KV_OWNERS SLOT_MAX
+%else
+%define KV_OWNERS 1
+%endif
+section .bss
+alignb 8
+kv_table: resq KV_OWNERS
+kv_used: resq KV_OWNERS
+kv_owned: resq KV_OWNERS*KV_NBLOCKS
+kv_free: resq KV_OWNERS*KV_NBLOCKS
+kv_nfree: resq 1
+kv_plane: resq 1
+kv_bytes_block: resq 1
+section .text
+kv_slot:
+%ifdef Q4_MIXED
+    mov eax,[slot_current]
+%else
+    xor eax,eax
+%endif
+    ret
+
+kv_setup:
+    cmp byte [mtp_ready],0
+    jne usage_error
+    mov rax,[kvwidth]
+    shl rax,10
+    mov cl,[kv_half]
+    shr rax,cl
+    mov [kv_plane],rax
+    mov qword [kv_bytes_block],0
+    xor ecx,ecx
+    mov edx,layers
+.layer:
+    cmp qword [rdx+QKV],0
+    jne .next
+    add [kv_bytes_block],rax
+    add [kv_bytes_block],rax
+.next:
+    add rdx,320
+    inc ecx
+    cmp rcx,[nlayer]
+    jb .layer
+    mov rdi,[nlayer]
+    shl rdi,12
+    mov esi,2|16
+    call alloc_checked
+    mov rdx,rax
+    call kv_slot
+    mov [kv_table+rax*8],rdx
+    ret
+
+; EDI = owner. Called only after the final graph fence. Revoke the
+; logical range; a future admit replaces entries before they are read.
+kv_release:
+    mov rcx,[kv_used+rdi*8]
+    mov qword [kv_used+rdi*8],0
+    shl edi,8
+    mov rax,[kv_nfree]
+.next:
+    test rcx,rcx
+    jz .done
+    dec rcx
+    lea rdx,[rdi+rcx]
+    mov rdx,[kv_owned+rdx*8]
+    mov [kv_free+rax*8],rdx
+    inc rax
+    jmp .next
+.done:
+    mov [kv_nfree],rax
+    ret
+
+; RDI = required sequence length. Host writes each new table entry before
+; the submission fence. Every plane has 256 u64 block addresses.
+kv_blocks_cover:
+    push r12
+    push r13
+    push r14
+    lea r12,[rdi+255]
+    shr r12,8
+    cmp r12,KV_NBLOCKS
+    ja fail_gpu
+    call kv_slot
+    mov r13d,eax
+    mov r14,[kv_used+r13*8]
+.grow:
+    cmp r14,r12
+    jae .done
+    mov rax,[kv_nfree]
+    test rax,rax
+    jz .allocate
+    dec rax
+    mov [kv_nfree],rax
+    mov rax,[kv_free+rax*8]
+    jmp .insert
+.allocate:
+    mov rdi,[kv_bytes_block]
+    xor esi,esi
+    call alloc_checked
+.insert:
+    mov ecx,r13d
+    shl ecx,8
+    add ecx,r14d
+    mov [kv_owned+rcx*8],rax
+    mov rdi,[kv_table+r13*8]
+    lea rdi,[rdi+r14*8]
+    mov rsi,[kv_plane]
+    mov edx,layers
+    xor ecx,ecx
+.layer:
+    cmp qword [rdx+QKV],0
+    jne .skip
+    mov [rdi],rax
+    add rax,rsi
+    mov [rdi+2048],rax
+    add rax,rsi
+.skip:
+    add rdi,4096
+    add rdx,320
+    inc ecx
+    cmp rcx,[nlayer]
+    jb .layer
+    inc r14
+    jmp .grow
+.done:
+    mov [kv_used+r13*8],r14
+    pop r14
+    pop r13
+    pop r12
+    ret
