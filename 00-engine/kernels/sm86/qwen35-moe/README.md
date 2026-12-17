@@ -210,6 +210,9 @@ Add `-DQ4_BATCH_BODY` to the paired head build for the Qwen4-35B-A3B
 UD-IQ4_XS layout. Pass `--no-kq-gemm` to use FP32 inputs for Q5_K on
 both solo and paired steps. With the default Q8_1 solo path only the
 head is paired, so a second request cannot change Q5_K arithmetic.
+Two prefills share one chunk budget. If both chunks do not fit, the
+second goes first on the next step. This keeps the same prefill boundaries
+as solo execution without delaying a decode behind a full prompt chunk.
 Two simultaneous decode rows in body mode use one persistent graph
 with a 4 MiB QMD pool. Q5_K and Q6_K share one weight block per warp.
 Q8_0 quantizes both inputs together, then selects the activation row

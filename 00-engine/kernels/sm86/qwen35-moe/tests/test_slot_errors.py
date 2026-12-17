@@ -38,3 +38,8 @@ for slot in (0, 1):
     rx += pair(peer, ord('P')) + done(live) + done(0) + done(1 << slot)
     check(tx, rx)
 print('slot ID bounds, error framing, peer token and reuse matched')
+
+# A 513-ID peer needs two whole prefill steps after slot 0's full chunk.
+# It must not consume one ID in the spare decode position on the first STEP.
+tx = cmd(1, 0, b'A' * 512) + cmd(1, 1, b'B' * 513) + cmd(2, 0) * 2
+check(tx, done(1) + done(3) + (pair(0, ord('A')) + done(3)) * 2)

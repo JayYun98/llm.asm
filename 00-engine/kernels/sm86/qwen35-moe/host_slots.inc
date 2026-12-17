@@ -296,21 +296,34 @@ slot_step:
     mov rdi,[slot_arena]
     mov esi,slot_rows
     mov edx,2
-    ; Even a full prefill row leaves room for the peer's decode.
+    ; Plan whole prompt chunks first. A peer must not shorten one to
+    ; fill spare decode capacity and change prefill arithmetic.
     mov r8d,[prefill_limit]
-    lea ecx,[r8+1]
+    mov ecx,-1
     call sb_plan
     cmp rax,2
     ja usage_error
+    jne .single
+    cmp dword [slot_rows+work.kind],SB_PREFILL
+    jne .decode_first
+    cmp dword [slot_rows+work_size+work.kind],SB_PREFILL
+    jne .single
+    mov ecx,[slot_rows+work.count]
+    add ecx,[slot_rows+work_size+work.count]
+    cmp ecx,[prefill_limit]
+    jbe .single
+    ; Share one prefill budget. Give the deferred peer first turn.
+    mov rdx,[slot_arena]
+    mov ecx,[slot_rows+work_size+work.slot]
+    mov [rdx+arena.cursor],ecx
+    mov eax,1
+    jmp .single
+.decode_first:
 %ifndef SASS_SM120
-    cmp eax,2
-    jne .single
-    cmp dword [slot_rows+work.kind],SB_DECODE
-    jne .single
     cmp dword [slot_rows+work_size+work.kind],SB_DECODE
     je slot_pair
-.single:
 %endif
+.single:
     imul rax,work_size
     add rax,slot_rows
     mov [slot_end],rax
