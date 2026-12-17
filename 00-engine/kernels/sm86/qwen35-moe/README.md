@@ -241,7 +241,13 @@ per-slot table allows the decode graph to follow noncontiguous blocks.
 One-block prefill can still use flash attention. Longer prefill uses the
 per-query kernel. A finished or canceled request returns all its blocks
 to the process pool after the last fence. Live requests never share blocks.
-The pool retains its high-water allocation until process exit.
+Before reporting ready, the slot server allocates
+`slots * ceil(max_seq / 256)` blocks. Set e.g. `-DQ4_POOL_BLOCKS=64` to
+cap this pool below full capacity. Each block costs
+`256 * 2 * kvwidth * attention_layers * bytes_per_element` bytes.
+The default trades memory for guaranteed capacity. A mapping failure
+exits at startup; no GPU allocation is attempted by block admission.
+The pool retains the reserved blocks until process exit.
 
 In slot mode BEGIN reserves enough blocks for prompt tokens plus the
 generation limit minus one (the final output is never fed back). A failed

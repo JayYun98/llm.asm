@@ -162,6 +162,14 @@ slot_loop:
     call build_decode_graph
     jmp .allocate
 .scheduler:
+%ifdef Q4_BLOCKS
+    ; Allocate before publishing readiness. BEGIN never calls the driver.
+    mov edi,[max_seq]
+    add edi,255
+    shr edi,8
+    imul edi,[slot_count]
+    call kv_reserve_pool
+%endif
     mov edx,[max_seq]
     lea edi,[rdx+15]
     shr edi,4

@@ -1,5 +1,6 @@
 ; Drive the real slot loop and block allocator with two physical blocks.
 %define Q4_BLOCKS
+%define Q4_POOL_BLOCKS 2
 %define SERVE_REPLAY
 %define QKV 24
 %include "tests/slot_http.asm"
@@ -27,7 +28,7 @@ oom_start:
 gpu_alloc:
     xor eax,eax
     cmp dword [remaining],0
-    je .done
+    je fail_gpu                     ; no growth after startup
     mov eax,[remaining]
     dec dword [remaining]
     shl eax,20

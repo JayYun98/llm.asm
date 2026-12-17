@@ -56,6 +56,38 @@ kv_setup:
     mov [kv_table+rax*8],rdx
     ret
 
+%ifdef Q4_MIXED
+; EDI = full slot capacity in blocks. Cap this for oversubscribed serving.
+; If the driver cannot map a block, fail startup before accepting a peer.
+kv_reserve_pool:
+    cmp edi,KV_OWNERS*KV_NBLOCKS
+    ja fail_gpu
+%ifdef Q4_POOL_BLOCKS
+%if Q4_POOL_BLOCKS < 1 || Q4_POOL_BLOCKS > KV_OWNERS*KV_NBLOCKS
+%error "invalid Q4_POOL_BLOCKS"
+%endif
+    mov eax,Q4_POOL_BLOCKS
+    cmp edi,eax
+    cmova edi,eax
+%endif
+    push r12
+    mov r12d,edi
+.next:
+    mov rdi,[kv_bytes_block]
+    xor esi,esi
+    call gpu_alloc
+    test rax,rax
+    jz fail_gpu
+    mov rcx,[kv_nfree]
+    mov [kv_free+rcx*8],rax
+    inc rcx
+    mov [kv_nfree],rcx
+    cmp rcx,r12
+    jb .next
+    pop r12
+    ret
+%endif
+
 ; EDI = owner. Called only after the final graph fence. Revoke the
 ; logical range; a future admit replaces entries before they are read.
 kv_release:
@@ -112,6 +144,10 @@ kv_try_cover:
     mov rax,[kv_free+rax*8]
     jmp .insert
 .allocate:
+%ifdef Q4_MIXED
+    cmp byte [slots_on],0
+    jne .oom
+%endif
     mov rdi,[kv_bytes_block]
     xor esi,esi
     call gpu_alloc
