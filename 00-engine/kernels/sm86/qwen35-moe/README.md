@@ -54,14 +54,17 @@ The process retains up to 128 KiB of raw prompt data. Use one process per
 trust boundary. Run `python3 -B tests/test_serve_replay.py` without a GPU
 to compare prefill IDs, encoder calls and reply bytes with the default path.
 
-## Optional SM86 decode graph boundary
+## Optional SM86 decode prefetch
 
-Build with `make BUILD=build/early SASS_DEFINES=-DSM86_EARLY_DECODE` to
-rebuild the decode graph at the split-K attention boundary (position 512)
-instead of 1024, including when rewinding across it. This can improve
-mid-context decode throughput, but the different reduction order can
-change greedy token IDs. Leave it off for the default output. SM120
-already uses the stripe boundary.
+Build with `make BUILD=early SASS_DEFINES=-DSM86_EARLY_DECODE verify`.
+At position 512 the FP16 KV, 256-wide vector kernel starts loading the
+next key and value during the current online softmax update. It keeps the
+four original warp streams and merge order. Graph rebuilds still follow
+the default 1024 boundary, including on rewind. SM120 is unaffected.
+
+Build the reference with `make BUILD=off verify`, run
+`nm -n off/kernels.o > off/syms` and `nm -n early/kernels.o > early/syms`,
+then `python3 -B tests/test_early_decode.py off early`.
 
 ## Optional SM120 DeltaNet tails
 
