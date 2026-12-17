@@ -6602,8 +6602,8 @@ emit_argmax:
 %ifdef RESIDENT_TOP2
     cmp qword [resident_pairs],0
     jne emit_resident_top2
-%endif
 emit_greedy_argmax:
+%endif
 %ifdef SASS_SM120
     mov rdi,[ctrl]
     add rdi,0x300c
@@ -6844,8 +6844,12 @@ greedy_head:
     call emit_head_argmax
 %else
     call project_head
-    ; Always write state_va+12 here, even if the decode graph samples.
+%ifdef RESIDENT_TOP2
+    ; This caller reads state_va+12, not the sampled ID.
     call emit_greedy_argmax
+%else
+    call emit_argmax
+%endif
 %endif
     call flush_graph
 %ifdef SASS_SM120
