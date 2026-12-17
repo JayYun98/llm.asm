@@ -80,6 +80,26 @@ _start:
     jne fail_gpu
     cmp dword [allocated],28
     jne fail_gpu
+    ; Slot 3 owns two blocks. With no free blocks an expansion cannot
+    ; evict its current lease or publish a partial table.
+    mov byte [slots_on],1
+    mov dword [slot_current],3
+    mov edi,513
+    call kv_try_cover
+    jnc fail_gpu
+    cmp qword [kv_used+3*8],2
+    jne fail_gpu
+    cmp qword [kv_nfree],0
+    jne fail_gpu
+    mov edi,5
+    call kv_release
+    ; Slot 4 needs three more blocks but only released blocks may be used.
+    mov dword [slot_current],4
+    mov edi,1280
+    call kv_try_cover
+    jnc fail_gpu
+    cmp qword [tables+4*12288+16],0
+    jne fail_gpu
     xor edi,edi
     jmp exit
 fail_gpu:

@@ -1,4 +1,4 @@
-"""A partial KV reservation must roll back before publishing BEGIN."""
+"""A rejected BEGIN must leave the unclaimed KV blocks available."""
 import struct
 import subprocess
 import sys
@@ -19,7 +19,7 @@ def mask(bits):
 step = struct.pack('<III', 2, 0, 0)
 cancel = struct.pack('<III', 3, 1, 0)
 # Slot 0 needs one block. Slot 1 needs two including the 15 decode
-# positions. Its retry must reuse the returned block with no VRAM left.
+# positions. Its retry must use the remaining block with no VRAM left.
 tx = begin(0, b'A') + step + begin(1, b'B' * 242) + step
 tx += begin(1, b'C' * 241) + step + cancel + begin(1, b'C' * 241) + step
 p = subprocess.run([sys.argv[1], '--slot-stream'], input=tx, capture_output=True,
@@ -35,4 +35,4 @@ for prefix in (mask(3), mask(1) + mask(3)):
     assert frames[:16] in (a + c, c + a) and frames[16:24] == mask(3)
     frames = frames[24:]
 assert not frames
-print('partial KV OOM rejected; peer, exact-fit retry and reuse passed')
+print('KV admission rejected; peer, exact-fit retry and reuse passed')

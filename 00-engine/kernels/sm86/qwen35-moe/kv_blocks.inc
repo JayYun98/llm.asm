@@ -121,7 +121,7 @@ kv_blocks_cover:
 .ready:
     ret
 
-; CF on allocation failure. Return the partial lease to the pool.
+; CF on failure. A resident request cannot grow the pool during admission.
 kv_try_cover:
     push r12
     push r13
@@ -133,6 +133,16 @@ kv_try_cover:
     call kv_slot
     mov r13d,eax
     mov r14,[kv_used+r13*8]
+%ifdef Q4_MIXED
+    ; Single scheduler thread: the free count is stable until .grow.
+    ; Reject before changing any plane pointer or taking a block.
+    cmp byte [slots_on],0
+    je .grow
+    mov rax,[kv_nfree]
+    add rax,r14
+    cmp rax,r12
+    jb .reject
+%endif
 .grow:
     cmp r14,r12
     jae .done
@@ -144,10 +154,6 @@ kv_try_cover:
     mov rax,[kv_free+rax*8]
     jmp .insert
 .allocate:
-%ifdef Q4_MIXED
-    cmp byte [slots_on],0
-    jne .oom
-%endif
     mov rdi,[kv_bytes_block]
     xor esi,esi
     call gpu_alloc
@@ -186,6 +192,7 @@ kv_try_cover:
     mov [kv_used+r13*8],r14
     mov edi,r13d
     call kv_release
+.reject:
     stc
 .return:
     pop r14

@@ -4,7 +4,7 @@ import sys
 import tempfile
 
 # Run with ENGINE -m MODEL --ple-gguf PLE --gpu N --no-think.
-def run(args, stderr=None):
+def run(args, stderr=None, capped=False):
     replies = []
     with sp.Popen(args + ['--slot-stream', '-n', '16'], stdin=sp.PIPE,
                   stdout=sp.PIPE, stderr=stderr) as p:
@@ -18,11 +18,19 @@ def run(args, stderr=None):
                 if s == 0xffffffff:
                     replies.append((tokens, token))
                     return tokens, token
-                assert s in (0, 1) and s not in tokens
+                if capped and s == 0xfffffffe:
+                    assert token == 1 and not tokens
+                else:
+                    assert s in (0, 1) and s not in tokens
                 tokens[s] = token
 
         assert command() == ({}, 0)
         assert command(1, 0, b'Count from 1 to 1000.')[1] == 1
+        if capped:
+            # A two-block pool has one block left. The peer needs two;
+            # it fits max-seq, but must not steal the live request's KV.
+            assert command(1, 1, b'red blue green ' * 124) == ({0xfffffffe: 1}, 1)
+            assert set(command(2)[0]) == {0}
         assert command(1, 1, b'List the months of the year.')[1] == 3
         seen = set()
         for i in range(6):
@@ -52,7 +60,10 @@ def compare_heads(base, pair, args):
 
 
 if __name__ == '__main__':
-    if sys.argv[1] == 'compare-heads':
+    if sys.argv[1] == 'check-pool':
+        run(sys.argv[2:], capped=True)
+        print('Pool pressure: peer progress, smaller admission and reuse passed')
+    elif sys.argv[1] == 'compare-heads':
         compare_heads(sys.argv[2], sys.argv[3], sys.argv[4:])
     else:
         run(sys.argv[1:])

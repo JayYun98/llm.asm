@@ -251,12 +251,22 @@ The pool retains the reserved blocks until process exit.
 
 In slot mode BEGIN reserves enough blocks for prompt tokens plus the
 generation limit minus one (the final output is never fed back). A failed
-reservation returns partial blocks to the pool and rejects only that BEGIN:
+reservation rejects only that BEGIN before touching the table or free list:
 the stream error or zero-count HTTP ACK leaves the live mask unchanged.
 A generous limit can reserve more memory than an early stop needs.
 Standalone inference still grows on demand and exits on allocation failure.
 
-Run `make test-kv-blocks` for allocation, partial OOM, retry and peer isolation.
+Run `make test-kv-blocks` for allocation, pool exhaustion, retry and peer isolation.
+To exercise the same pressure on a Qwen4 GPU, cap the process at two blocks.
+The test rejects a two-block peer while slot 0 is live, then admits and reuses
+the remaining block for a smaller prompt.
+
+```sh
+make BUILD=cap SASS_DEFINES="-DQ4_MIXED -DQ4_BLOCKS -DQ4_POOL_BLOCKS=2"
+python3 tests/test_slot_stream.py check-pool ./cap/qwen35 -m "$MODEL" \
+  --ple-gguf "$PLE" --gpu 0 --kv-fp16 --no-think --slots 2 --max-seq 1024
+```
+
 For prefill cost compare `--bench --no-mtp --prefill-chunk 512` on the same
 model and GPU with and without Q4_BLOCKS. The pp128 case fits in one block;
 pp512 crosses the boundary and uses the per-query path.
