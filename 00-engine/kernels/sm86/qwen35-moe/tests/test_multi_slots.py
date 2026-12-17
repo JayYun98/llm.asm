@@ -38,8 +38,13 @@ def exercise(exe, n):
     cancel(last)
     step()
     begin(last, b'Z' + b'x' * 1024)
-    begin(0, b'Y' + b'y' * 512)
-    step(0, last)
+    step(last)
+    begin(0, b'Y' * 512)
+    # With middle rows decoding, the scan wraps back to the last slot.
+    if n == 2:
+        step(last)
+    else:
+        step(0, last)
     step(last)
     step()
     step()
@@ -56,10 +61,18 @@ def exercise(exe, n):
         cancel(i)
     step()
     cancel(last)
+    # A full chunk per prompt: one new winner per STEP while all previous
+    # winners keep decoding. At width 16 the first request retires on STEP 16.
     for i in range(n):
-        begin(i, bytes([97+i]) * 4080)
+        begin(i, bytes([97+i]) * 512)
+    for t in range(1, n + 16):
+        tokens = {i: token for i, token in live.items() if i < t}
+        live.pop(t - 16, None)
+        command(2, 0, tokens=tokens)
+    assert not live
+    begin(last, b'z' * 4080)
     for _ in range(7):
-        step(*live)
+        step(last)
     for _ in range(15):
         step()
     final = live.copy()
@@ -86,22 +99,28 @@ def exercise(exe, n):
 
 
 def errors(exe):
-    for args in [[], ['--slots', '4'], ['--slots', '8'], ['--slots', '16']]:
-        n = int(args[-1]) if args else 2
+    for args in [['--slots', '2'], ['--slots', '4'], ['--slots', '8'], ['--slots', '16']]:
+        n = int(args[-1])
+        mask = struct.pack('<II', 0xffffffff, 0)
         for data in (header(1, n, 1) + b'a', header(2, n), header(3, n),
-                     header(1, 0, 4081) + b'a'*4081, header(1, 0, 1)):
+                     header(1, 0, 4081) + b'a'*4081):
+            slot = struct.unpack_from('<I', data, 4)[0]
             p = subprocess.run([exe, '--slot-stream', *args], input=data,
-                               capture_output=True, timeout=3)
-            assert p.returncode == 1 and p.stdout == struct.pack('<II', 0xffffffff, 0)
-    for n in (0, 1, 3, 5, 15, 17, 32):
+                               capture_output=True, timeout=3, check=True)
+            assert p.stdout == mask + struct.pack('<II', 0xfffffffe, slot) + mask
+        p = subprocess.run([exe, '--slot-stream', *args], input=header(1, 0, 1),
+                           capture_output=True, timeout=3)
+        assert p.returncode == 1 and p.stdout == mask
+    for n in (0, 1, 3, 5, 15, 17, 32, 2**32 + 2):
         p = subprocess.run([exe, '--slot-stream', '--slots', str(n)], input=b'',
                            capture_output=True, timeout=3)
         assert p.returncode == 1 and not p.stdout
     cmd = header(1, 15, 1) + b'a'
     p = subprocess.run([exe, '--slot-stream', '--slots', '16'], input=cmd*2,
                        capture_output=True, timeout=3)
-    assert p.returncode == 1
-    assert p.stdout == struct.pack('<IIII', 0xffffffff, 0, 0xffffffff, 0x8000)
+    assert p.returncode == 0
+    assert p.stdout == mask + struct.pack('<6I', 0xffffffff, 0x8000, 0xfffffffe, 15,
+                                          0xffffffff, 0x8000)
 
 
 if __name__ == '__main__':

@@ -143,11 +143,17 @@ multi/qwen35 -m "$MODEL" --ple-gguf "$PLE" --gpu 0 --no-think --kv-fp16 \
   --max-seq 2048 --slot-stream --slots 16 -n 32 --slot-trace
 ```
 
-Each STEP advances every live slot by one prefill chunk or one decode
-token. SM86/89 links consecutive decode graphs in scheduler order and
+Each STEP advances every decoding slot by one token and processes at
+most --prefill-chunk prompt tokens in total (default 512). Whole prompt
+chunks that do not fit wait until the next STEP, starting with the first
+deferred slot. SM86/89 links consecutive decode graphs in scheduler order and
 waits for the last argmax. Layers run in sequence and share scratch.
 The model weights are shared. Each slot owns its recurrent state, KV,
-PLE history, and decode graph. Budget memory for all configured slots.
+PLE history, and decode graph. VRAM grows linearly with configured slots,
+even when idle: full KV per slot costs 2 × attention layers × max-seq ×
+KV width × bytes per element (2 for FP16, 4 for FP32), before alignment.
+On the host the 16-slot build reserves 4 MiB of .bss for prompt IDs and
+another 4 MiB with SERVE_REPLAY for raw prompts (8 MiB total).
 
 `--slot-trace` writes one line to stderr after each STEP. For example,
 `Q4_SLOTS completed slots=16 prefill=00 decode=16 chain=16` reports 16
@@ -168,8 +174,8 @@ also checks K and V addresses as 16 slots grow in different orders.
 
 Write little-endian u32 triples (operation, zero-based slot, payload length).
 Use a slot below the configured count for every command, including STEP.
-BEGIN (1) admits a free slot with UTF-8 prompt bytes. STEP (2) advances
-all live slots. CANCEL (3) releases one. Only BEGIN takes a payload.
+BEGIN (1) admits a free slot with UTF-8 prompt bytes. STEP (2) runs
+one scheduler round. CANCEL (3) releases one. Only BEGIN takes a payload.
 Graph initialization caps max-seq at 65,536. Admission also checks the
 65,536-ID slot capacity and requires prompt plus generation to fit max-seq.
 A rejected command emits (0xfffffffe, requested slot) before the normal
@@ -191,7 +197,7 @@ The parent supplies `--slot-http --no-think`. A custom parent can set
 The separate `--slot-stream` protocol still returns token IDs.
 Slot HTTP uses little-endian (operation, slot, byte count) u32 triples.
 BEGIN (1) adds a u32 generation limit (1 to 2048) followed by the counted prompt.
-STEP (2) advances all live slots; CANCEL (3) releases one. Both have
+STEP (2) runs one scheduler round; CANCEL (3) releases one. Both have
 zero byte count. Replies reuse the 16-byte header from engine ABI v1:
 TOKEN has the slot index as ID and one decoded piece as payload.
 An ACK at startup and after each command carries the live bitmask as ID.

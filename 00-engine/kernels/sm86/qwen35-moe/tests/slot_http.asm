@@ -13,6 +13,7 @@ extern sys_write_all, str_eq, parse_u64
 %include "host_slots.inc"
 
 section .data
+wide_opt: db '--wide-context',0
 is_qwen4: db 1
 max_seq: dq 4096
 gen_count: dq 16
@@ -52,18 +53,20 @@ _start:
     sete al
     inc al
     mov [slots_on],al
-    ; Exercise the ID copy bound independently of graph_init's max_seq cap.
-    cmp al,1
-    jne .normal
-    cmp qword [rsp],2
-    jne .normal
-    mov qword [max_seq],131072
-.normal:
     lea rbx,[rsp+24]
 .option:
     mov rdi,[rbx]
     test rdi,rdi
     jz .start
+    mov esi,wide_opt
+    call str_eq
+    test eax,eax
+    jz .trace
+    ; Exercise the ID copy bound independently of graph_init's max_seq cap.
+    mov qword [max_seq],131072
+    jmp .next
+.trace:
+    mov rdi,[rbx]
     mov esi,slot_trace_opt
     call str_eq
     test eax,eax

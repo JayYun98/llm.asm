@@ -41,7 +41,7 @@ section .text
 slot_set_count:
     cmp eax,2
     jb usage_error
-    cmp eax,SLOT_MAX
+    cmp rax,SLOT_MAX
     ja usage_error
     lea ecx,[rax-1]
     test ecx,eax
@@ -332,6 +332,7 @@ slot_begin:
 
 section .bss
 slot_prefills: resd 1
+slot_budget: resd 1
 slot_decodes: resd 1
 slot_largest: resd 1
 %ifndef SASS_SM120
@@ -350,8 +351,10 @@ slot_step:
     mov esi,slot_rows
     mov edx,[slot_count]
     mov r8d,[prefill_limit]
-    mov ecx,edx
-    imul ecx,r8d
+    ; Plan every decode. Enforce a separate, shared prefill budget below
+    ; so even decoders behind a long prompt run on every STEP.
+    mov [slot_budget],r8d
+    mov ecx,-1
     call sb_plan
     cmp rax,SLOT_MAX
     ja usage_error
@@ -364,6 +367,20 @@ slot_step:
     cmp rax,[slot_end]
     jae slot_step_done
     mov edi,[rax+work.slot]
+    cmp dword [rax+work.kind],SB_PREFILL
+    jne .select
+    ; Keep whole chunks for parity with solo prefill. Resume at the first
+    ; deferred slot next time, even when short prompts keep arriving.
+    mov ecx,[slot_budget]
+    test ecx,ecx
+    js .next
+    sub ecx,[rax+work.count]
+    mov [slot_budget],ecx
+    jnc .select
+    mov rdx,[slot_arena]
+    mov [rdx+arena.cursor],edi
+    jmp .next
+.select:
     call slot_select
     mov edi,[slot_current]
     mov rax,[slot_cursor]
