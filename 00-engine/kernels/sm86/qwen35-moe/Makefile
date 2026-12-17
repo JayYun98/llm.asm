@@ -71,6 +71,7 @@ test-slots: | $(BUILD)
 	nasm -Werror -f elf64 -I../../../runtime/http-server/ -o $(BUILD)/slot-fixture.o tests/slot_http.asm
 	ld -static -nostdlib -z noexecstack -o $(BUILD)/slot-fixture $(BUILD)/slot-fixture.o $(BUILD)/slot-scheduler.o
 	python3 -B tests/test_slot_stream.py $(BUILD)/slot-fixture
+	python3 -B tests/test_slot_errors.py $(BUILD)/slot-fixture
 ifneq (,$(wildcard kv_cover.inc))
 	nasm -Werror -f elf64 -I../../../runtime/http-server/ -o $(BUILD)/slot-kv.o tests/test_slot_kv.asm
 	ld -static -nostdlib -z noexecstack -e check_slot_kv -o $(BUILD)/slot-kv $(BUILD)/slot-kv.o $(BUILD)/slot-scheduler.o

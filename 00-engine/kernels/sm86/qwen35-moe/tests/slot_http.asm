@@ -47,6 +47,11 @@ _start:
     sete al
     inc al
     mov [slots_on],al
+    ; Exercise the ID copy bound independently of graph_init's max_seq cap.
+    cmp al,1
+    jne .normal
+    mov qword [max_seq],131072
+.normal:
     jmp slot_loop
 
 alloc_checked:

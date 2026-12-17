@@ -130,7 +130,6 @@ consuming NEXT through END each time. Check the second READY for a full hit
 and compare every TOKEN frame with a stock cold run using identical MTP,
 context and prefill options.
 
-
 ## Continuous batching for Qwen4
 
 Build with `make BUILD=dual SASS_DEFINES=-DQ4_MIXED`. Use
@@ -155,7 +154,11 @@ also checks both K and V addresses as a second slot joins and grows.
 Write little-endian u32 triples (operation, slot 0/1, payload length).
 BEGIN (1) admits a free slot with UTF-8 prompt bytes. STEP (2) advances
 all live slots. CANCEL (3) releases one. Only BEGIN takes a payload.
-Keep prompt plus generation within max-seq. A malformed stream is fatal.
+Graph initialization caps max-seq at 65,536. Admission also checks the
+65,536-ID slot capacity and requires prompt plus generation to fit max-seq.
+A rejected command emits (0xfffffffe, requested slot) before the normal
+live mask. The engine consumes the declared payload and keeps active
+requests intact. Truncated frames and transport failures remain fatal.
 Read (slot, token ID) u32 pairs through (0xffffffff, live mask) at startup
 and after every command. Drain each reply before sending another command.
 Close stdin to exit.
@@ -173,7 +176,9 @@ STEP (2) advances all live slots; CANCEL (3) releases one. Both have
 zero byte count. Replies reuse the 16-byte header from engine ABI v1:
 TOKEN has the slot index as ID and one decoded piece as payload.
 An ACK at startup and after each command carries the live bitmask as ID.
-Only BEGIN ACK has a payload: u32 prompt tokens, zero for context overflow.
+Only BEGIN ACK has a payload: u32 prompt tokens, zero for any rejected
+BEGIN (including context overflow). Other invalid commands send an empty
+ERROR with the requested slot as ID before ACK.
 The parent waits for ACK before issuing another command.
 
 ### Batch the Qwen4 output head on SM86 and SM89
@@ -198,45 +203,3 @@ make BUILD=mixed SASS_DEFINES=-DQ4_MIXED
 python3 -B tests/test_slot_stream.py compare-heads mixed/qwen35 pair/qwen35 \
   -m main.gguf --ple-gguf ple.gguf --gpu 0 --no-think --kv-fp16
 ```
-
-## Options
-
-| Option | Behavior |
-| --- | --- |
-| `--kv-fp16`, `--kv-fp32` | Select the precision of the attention cache. FP16 is the default. |
-| `--max-seq N` | Allocate up to 65,536 positions. The default is 4,096. |
-| `--prefill-chunk N` | Set the maximum prompt chunk from 1 to 512 tokens. |
-| `--prefill-imma`, `--prefill-hmma` | Select the default packed Q8 path or the original floating-point projection path. |
-| `--temp T` | Zero selects device greedy argmax. Positive values enable sampling. |
-| `--top-k K`, `--top-p P` | Keep the highest K logits, then the shortest prefix whose mass reaches P. Defaults are 40 and 1. K=0 includes the entire vocabulary. |
-| `--seed N` | Repeat a sampling stream with a seed from 0 to 4,294,967,295. The unseeded sampler uses Linux `getrandom`. |
-| `--repeat-penalty R` | Apply a positive sign-aware penalty once per distinct ID in the last 64 committed tokens, including the prompt. The default is 1. |
-
-Chat accepts one user message per line. `/stats` prints the position, capacity, layer counts and allocated state bytes. `/clear` resets the conversation and recurrent state. `/quit` exits. The default template opens a reasoning block. `--no-think` closes it before generation. `--raw` accepts preformatted text and Qwen control tokens.
-
-## Optional SM120 DeltaNet tails
-
-Build with `make BUILD=build/wy-tail SASS_DEFINES="-DSASS_SM120 -DWY_MASK_TAIL"`
-to keep WY prefill for eligible batches of at least 64 tokens that end
-between 32-token records. For batches of 64–127 tokens, C2 resumes from the
-WY state for 1–6 leftover rows; for 128–255 tokens it takes 1–9 rows.
-Otherwise the last WY record masks missing rows. These cutoffs were measured
-on an RTX 5060 Ti. The default build still uses C2 for the entire partial batch.
-
-Run `make test-wy-tail` with NumPy and nvdisasm to check the assembled kernels
-against the reference recurrence and verify the paired gate projection without a GPU.
-
-## Diagnostics
-
-```sh
-build/qwen35 -m "$MODEL" --tokenize --raw -p "Hello"
-build/qwen35 -m "$MODEL" --gpu 1 --input-ids prompt.u32 --dump-logits > logits.f32
-build/qwen35 -m "$MODEL" --input-ids response.u32 --detokenize
-build/qwen35 -m "$MODEL" --gpu 1 --bench
-python3 tests/test_model.py build/qwen35 --gpu 1
-python3 tests/test_parity.py build/qwen35 "$MODEL" --gpu 1 --kv-fp16 --dense "$DENSE_MODEL"
-python3 tests/test_chat.py build/qwen35 "$MODEL" --gpu 1 --kv-fp16 --long-tokens 8192
-python3 tests/test_sampling.py build/qwen35 "$MODEL" --gpu 1
-```
-
-`--tokenize` emits decimal IDs. Token-ID files use little-endian unsigned 32-bit integers. `--tokens` prints generated IDs and `--dump-logits` writes the final full-vocabulary FP32 vector. Tokenization and detokenization run on the host. `--bench` times prompt processing at 128 and 512 tokens and generation at 64 and 128 tokens after warmup. The report includes the commands for hardware timestamps and pinned CUDA reference checks.

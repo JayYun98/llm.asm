@@ -10,10 +10,6 @@ slot_http_limit:
     cmp eax,1
     jne usage_error
     mov eax,[gen_count]
-    test eax,eax
-    jz usage_error
-    cmp eax,2048
-    ja usage_error
     mov [gen_count],rax
     ret
 
@@ -27,12 +23,19 @@ slot_http_token:
     js usage_error
     ret
 
-; No scheduler admission yet. Report zero prompt tokens without disturbing
-; the other slot or terminating the resident child.
-slot_http_overflow:
-    cmp byte [slots_on],2
-    jne usage_error
+slot_http_reject:
+    cmp dword [slot_req],1
+    jne .error
+    ; Preserve the existing zero-count BEGIN rejection contract.
     mov qword [processed],0
+    jmp slot_done
+.error:
+    mov ecx,[slot_req+4]
+    mov edi,ABI_ERROR
+    xor edx,edx
+    call abi_send_frame
+    test eax,eax
+    js usage_error
     jmp slot_done
 
 slot_http_done:

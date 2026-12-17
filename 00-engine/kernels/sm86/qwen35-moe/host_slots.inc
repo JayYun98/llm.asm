@@ -13,7 +13,8 @@ slot_cursor: resq 1
 slot_end: resq 1
 slot_idptr: resq 1
 slot_prompt: resd 2
-slot_ids: resd 2*65536
+%define SLOT_IDS 65536
+slot_ids: resd 2*SLOT_IDS
 %ifdef SERVE_REPLAY
 slot_bytes: resb 2*TEXT_CAP
 slot_bytes_len: resd 2
@@ -149,34 +150,72 @@ slot_read:
     test eax,eax
     jz success
     js usage_error
-    mov edi,[slot_req+4]
-    cmp edi,2
-    jae usage_error
     cmp dword [slot_req],1
     je slot_begin
     cmp dword [slot_req+8],0
-    jne usage_error
+    jne slot_discard
+    mov edi,[slot_req+4]
+    cmp edi,2
+    jae slot_reject
     cmp dword [slot_req],2
     je slot_step
     cmp dword [slot_req],3
-    jne usage_error
+    jne slot_reject
     call slot_release
     jmp slot_done
 
-slot_begin:
-    cmp dword [slot_live+rdi*4],0
+; Consume the declared payload even for a busy or nonexistent slot. A
+; truncated frame is fatal because the next command cannot be located.
+slot_discard:
+    mov ebx,[slot_req+8]
+.drain:
+    test ebx,ebx
+    jz slot_reject
+    mov esi,TEXT_CAP
+    cmp ebx,esi
+    cmovb esi,ebx
+    sub ebx,esi
+    mov edi,input_line
+    call abi_read_exact
+    cmp eax,1
     jne usage_error
+    jmp .drain
+
+slot_reject:
+%ifdef Q4_HTTP
+    cmp byte [slots_on],2
+    je slot_http_reject
+%endif
+    mov dword [slot_out],-2
+    mov eax,[slot_req+4]
+    mov [slot_out+4],eax
+    mov edi,slot_out
+    mov esi,8
+    call abi_write_exact
+    test eax,eax
+    js usage_error
+    jmp slot_done
+
+slot_begin:
 %ifdef Q4_HTTP
     cmp byte [slots_on],2
     jne .length
     call slot_http_limit
+    dec eax
+    cmp eax,2048
+    jae slot_discard
 .length:
 %endif
+    mov edi,[slot_req+4]
+    cmp edi,2
+    jae slot_discard
+    cmp dword [slot_live+rdi*4],0
+    jne slot_discard
     mov esi,[slot_req+8]
     test esi,esi
-    jz usage_error
+    jz slot_reject
     cmp esi,TEXT_CAP-32
-    ja usage_error
+    ja slot_discard
     mov byte [input_line+rsi],0
     mov edi,input_line
     call abi_read_exact
@@ -210,15 +249,15 @@ slot_begin:
 .bounds:
 %endif
     test rdx,rdx
-    jz usage_error
+    jz slot_reject
+    cmp rdx,SLOT_IDS
+    ja slot_reject
     mov rax,[gen_count]
-    lea rcx,[rdx+rax]
+    mov rcx,rdx
+    add rcx,rax
+    jc slot_reject
     cmp rcx,[max_seq]
-%ifdef Q4_HTTP
-    ja slot_http_overflow
-%else
-    ja usage_error
-%endif
+    ja slot_reject
     mov edi,[slot_current]
     mov [slot_left+rdi*8],rax
     mov dword [slot_live+rdi*4],1
@@ -235,7 +274,7 @@ slot_begin:
     mov edi,[slot_current]
 %endif
     mov [slot_prompt+rdi*4],edx
-    shl edi,18
+    imul edi,SLOT_IDS*4
     add edi,slot_ids
     mov esi,text_ids
     mov ecx,edx
@@ -299,7 +338,7 @@ slot_step:
     jmp .row
 .prefill:
     mov esi,edi
-    shl esi,18
+    imul esi,SLOT_IDS*4
     mov ecx,[rax+work.pos]
     lea rsi,[rsi+rcx*4+slot_ids]
     mov [slot_idptr],rsi
