@@ -2,7 +2,9 @@
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 4)
     S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 4)
     S_MOV_C0            R2,  0x178, CTRL_ALU(1)             ; M
+%ifdef SASS_SM120
     S_MOV_C0            R3,  0x17c, CTRL_ALU(1)             ; K
+%endif
     S_MOV_C0            R4,  0x180, CTRL_ALU(1)             ; row_stride
     S_MOV_C0            R44, 0x168, CTRL_ALU(1)             ; w_va
     S_MOV_C0            R45, 0x16c, CTRL_ALU(1)
@@ -11,7 +13,9 @@
     S_MOV_C0            R52, 0x188, CTRL_ALU(1)             ; xds_va
     S_MOV_C0            R53, 0x18c, CTRL_ALU(1)
     S_MOV_C0            R5,  0x1a8, CTRL_ALU(1)             ; G
+%ifdef SASS_SM120
     S_MOV_I             R28, 1, CTRL_ALU(1)
+%endif
     S_MOV_I             R54, F32_NEG_INF, CTRL_ALU(1)       ; best_val
     S_MOV_I             R55, 0x7fffffff, CTRL_ALU(4)        ; best_id
 
@@ -19,7 +23,9 @@
     S_LOP3_I            R0, R0, 31, LOP3_AND, CTRL_ALU(4)   ; lane
     S_SHL_I             R5, R5, 2, CTRL_ALU(1)              ; row step = 4G
     S_IMAD_I            R1, R1, 4, R46, CTRL_ALU(1)         ; first row = cta*4 + warp
+%ifdef SASS_SM120
     S_SHF_R_U32_I       R49, R3, 8, CTRL_ALU(1)             ; n_blks
+%endif
 
     ; h = lane>>4 (R16), g = (lane>>3)&1 (R17), q*4 (R18), sub16 = (lane&7)>>2 (R19)
     S_SHF_R_U32_I       R16, R0, 4, CTRL_ALU(1)
@@ -52,6 +58,7 @@
     S_IMAD_WIDE_U32_I   R10, R46, 1, R6, CTRL_ALU(1)        ; ql_ptr
     S_IMAD_WIDE_U32_I   R12, R47, 1, R6, CTRL_ALU(1)        ; qh_ptr
     S_IMAD_WIDE_U32_I   R14, R48, 1, R6, CTRL_ALU(1)        ; sc_ptr
+%ifdef SASS_SM120
     S_MOV_R             R8,  R50, CTRL_ALU(1)
     S_MOV_R             R9,  R51, CTRL_ALU(1)
     S_MOV_R             R22, R52, CTRL_ALU(1)
@@ -59,12 +66,43 @@
     S_MOV_R             R3,  R49, CTRL_ALU(1)
     S_MOV_I             R29, F32_ZERO, CTRL_ALU(4)
 
-%ifdef SASS_SM120
 %define Q6K_LDG_W_U16 D6_LM_LDG_U16
 %define Q6K_LDG_W_S8 D6_LM_LDG_S8
 %define Q6K_LDG_X XLDG_E
-%endif
     EMIT_Q6K_DP4A_LOOP  R3, 1, q6am
+%else
+    ; emit_persistent_head admits exactly eight blocks. Keep the row bases
+    ; fixed and fold each block stride into the load immediate.
+    S_MOV_I             R29, F32_ZERO, CTRL_ALU(4)
+%macro ROW_U16 5
+    S_LDG_E_U16 %1, %2, (%3 + _weight * Q6K_BLOCK_BYTES), %4, %5
+%endmacro
+%macro ROW_S8 5
+    S_LDG_E_S8 %1, %2, (%3 + _weight * Q6K_BLOCK_BYTES), %4, %5
+%endmacro
+%define Q6K_LDG_W_U16 ROW_U16
+%define Q6K_LDG_W_S8 ROW_S8
+    %assign _weight 0
+    EMIT_Q6K_DP4A_LD_A PRED_PT
+    %rep 8
+        S_LDG_E R25, R50, (_weight*256),    CTRL_WR(3, 1)
+        S_LDG_E R26, R50, (_weight*256+64), CTRL_WR(3, 1)
+        S_LDG_E R27, R52, (_weight*64),     CTRL_WR(4, 1)
+        S_LDG_E R37, R52, (_weight*64+16),  CTRL_WR(4, 2)
+        %assign _weight _weight+1
+        %if _weight & 1
+            EMIT_Q6K_DP4A_LD_B PRED_PT
+            EMIT_Q6K_DP4A_COMPUTE R16, R17, R18, R19, R20, R21, R24, 2
+        %else
+            %if _weight < 8
+                EMIT_Q6K_DP4A_LD_A PRED_PT
+            %endif
+            EMIT_Q6K_DP4A_COMPUTE R30, R31, R32, R33, R34, R35, R36, 4
+        %endif
+    %endrep
+%unmacro ROW_U16 5
+%unmacro ROW_S8 5
+%endif
 %define Q6K_LDG_W_U16 S_LDG_E_U16
 %define Q6K_LDG_W_S8 S_LDG_E_S8
 %define Q6K_LDG_X S_LDG_E

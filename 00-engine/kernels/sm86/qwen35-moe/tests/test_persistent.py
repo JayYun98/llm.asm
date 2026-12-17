@@ -63,7 +63,7 @@ def reduce(k):
 if __name__ == '__main__':
     path = Path(sys.argv[1])
     kernels = Kernels(path / 'sm86.dis', path / 'syms')
-    for case in ((17, 256, 2, False), (15, 768, 2, True), (9, 2048, 1, False)):
+    for case in ((17, 2048, 2, False), (15, 2048, 2, True), (9, 2048, 1, False)):
         project(kernels, *case)
     # The last partial grid sweep ends at CTA 639.
     project(kernels, 248320, 2048, 1024, False, (639, 640))

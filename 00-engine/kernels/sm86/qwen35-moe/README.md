@@ -117,7 +117,8 @@ context and prefill options.
 Build with `make BUILD=rows SASS_DEFINES=-DQ4_PERSIST verify`. On Qwen4
 greedy CLI decode with `--no-mtp`, Q8 activations and a packed Q6_K
 output matrix (248320 rows of 2048 weights, 1680 bytes per row),
-1024 CTAs loop over vocabulary rows. Each writes its best (score, ID)
+1024 CTAs loop over vocabulary rows. The eight Q6_K blocks use fixed
+load offsets in the same accumulation order. Each CTA writes its best (score, ID)
 pair; the last reduction reads only those pairs. The host still submits
 one decode graph per token. Prefill, sampling and the serving ABI keep
 their usual heads.
