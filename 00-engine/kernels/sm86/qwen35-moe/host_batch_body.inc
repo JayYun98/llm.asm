@@ -18,6 +18,11 @@ section .text
 ; Restrict the new path to the 35B-A3B trunk. graph_init has already
 ; checked projection shapes. Other layouts retain head-only pairing.
 body_supported:
+    ; The paired Q5 kernel takes FP32, unlike the default solo k_mv_q5kg
+    ; which first rounds activations to Q8_1. Never switch arithmetic
+    ; when a peer joins. Keep head pairing unless both paths use FP32.
+    cmp byte [kq_gemm_off],0
+    je .no
     cmp qword [nlayer],40
     jne .no
     cmp qword [nlinear],30

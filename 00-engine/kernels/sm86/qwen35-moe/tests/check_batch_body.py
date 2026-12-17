@@ -37,6 +37,7 @@ def check(kernels, kind, width, rows, zero=None):
         weights = rng.integers(256, size=(rows, width // 256, 176), dtype='u1')
         scales = rng.uniform(-.01, .01, (*weights.shape[:2], 2)).astype('<f2')
         weights[:, :, :4] = scales.view('u1')
+        # Body pairing requires --no-kq-gemm, including in the solo reference.
         single, pair = 'k_gemv_q5k_1w', 'k_gemm_q5k_decode_b2'
     else:
         weights = rng.integers(256, size=(rows, width * 34 // 32), dtype='u1')

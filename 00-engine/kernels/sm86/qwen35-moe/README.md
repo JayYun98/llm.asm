@@ -207,7 +207,10 @@ python3 -B tests/test_slot_stream.py compare-heads mixed/qwen35 pair/qwen35 \
 ### Pair Qwen4 body projections on SM86 and SM89
 
 Add `-DQ4_BATCH_BODY` to the paired head build for the Qwen4-35B-A3B
-UD-IQ4_XS layout. Two simultaneous decode rows use one persistent graph
+UD-IQ4_XS layout. Pass `--no-kq-gemm` to use FP32 inputs for Q5_K on
+both solo and paired steps. With the default Q8_1 solo path only the
+head is paired, so a second request cannot change Q5_K arithmetic.
+Two simultaneous decode rows in body mode use one persistent graph
 with a 4 MiB QMD pool. Q5_K and Q6_K share one weight block per warp.
 Q8_0 quantizes both inputs together, then selects the activation row
 and its scales by grid Y. Each row keeps the single-token DP4A order.
@@ -235,7 +238,7 @@ python3 -B tests/test_slot_stream.py compare-body head/qwen35 body/qwen35 \
   -m main.gguf --ple-gguf ple.gguf --gpu 0 --no-think --kv-fp16
 ```
 
-The first two tests emulate the assembled kernels. The last command needs
+The first two tests emulate the assembled kernels. The last command checks both paths and needs
 a GPU and both weight files. It compares slot IDs, token IDs and live masks,
 including a solo step after cancellation. It requires the following stderr
 line once, after the first paired completion fence:
