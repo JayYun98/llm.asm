@@ -30,6 +30,16 @@ def exercise(exe, n):
     def step(*waiting):
         command(2, last, tokens={i: t for i, t in live.items() if i not in waiting})
 
+    # Neither a spare decode position nor an idle middle slot should
+    # split a 513-ID peer's first chunk to fill a 512-ID step.
+    begin(0, b'A' * 512)
+    begin(last, b'B' * 513)
+    step(last)
+    step(last)
+    step()
+    cancel(0)
+    cancel(last)
+
     for i in reversed(range(n)):
         begin(i, bytes([65+i]))
     step()
@@ -94,8 +104,9 @@ def exercise(exe, n):
             raise AssertionError((n, index, 'missing mask'))
     assert next(frames, None) is None
     trace = p.stderr.decode().splitlines()
-    assert trace[1] == f'Q4_SLOTS completed slots={n:02} prefill=00 decode={n:02} chain={n:02}'
-    print(trace[1], 'all IDs, masks, cancellation, refill and exact capacity passed')
+    full = f'Q4_SLOTS completed slots={n:02} prefill=00 decode={n:02} chain={n:02}'
+    assert full in trace
+    print(full, 'all IDs, masks, cancellation, refill and exact capacity passed')
 
 
 def errors(exe):
