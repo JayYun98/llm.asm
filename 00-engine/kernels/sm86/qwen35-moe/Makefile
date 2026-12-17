@@ -2,7 +2,7 @@ BASE := ../dense
 SHARED := ../../../../shared
 BUILD := build
 # make SASS_DEFINES=-DSASS_SM120 builds for the RTX 5090 (see ../../../PORTING_SM120.md).
-ASM := nasm $(ASMFLAGS) $(SASS_DEFINES) -Werror -f elf64 -I./ -I$(BUILD)/ -I../../../runtime/http-server/ -I$(BASE)/ -I$(SHARED)/
+ASM = nasm $(ASMFLAGS) $(SASS_DEFINES) -Werror -f elf64 -I./ -I$(BUILD)/ -I../../../runtime/http-server/ -I$(BASE)/ -I$(SHARED)/
 DISASM ?= nvdisasm
 OBJS := $(addprefix $(BUILD)/,main.o kernels.o nvrm.o math.o syscalls.o tokenizer.o pretok.o)
 .PHONY: all verify clean FORCE
@@ -94,6 +94,7 @@ test-max-seq-hint: $(BUILD)/qwen35
 	python3 tests/test_max_seq_hint.py $(BUILD)/qwen35 "$(MODEL)" --gpu $(GPU) $(if $(PLE),--ple-gguf "$(PLE)")
 
 .PHONY: test-ngram
+test-ngram: override SASS_DEFINES += -DSPEC_NGRAM
 test-ngram: $(filter-out $(BUILD)/main.o,$(OBJS))
 	@set -e; for k in 1 2 3; do \
 	    $(filter-out -DMTP_K% -DSPEC_NGRAM%,$(ASM)) -DMTP_K=$$k -o $(BUILD)/test_ngram.o tests/test_ngram.asm; \
