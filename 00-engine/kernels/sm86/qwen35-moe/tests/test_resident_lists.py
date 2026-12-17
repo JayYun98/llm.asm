@@ -26,7 +26,8 @@ def check(build):
     order = np.argsort(keys[ids], axis=1, kind="stable")[:, :64]
     best = np.take_along_axis(ids, order, axis=1).T
     data = np.stack([keys[best], best], axis=-1)
-    tiles = [0, 1, 71, 511]
+    tail = (len(x) - 1) % 16384 // 32
+    tiles = [0, 1, tail, tail + 1, 511]
     seeded = data.copy()
     seeded[:, tiles] = 0xffffffff
     mem.put(lists, seeded)

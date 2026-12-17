@@ -9,17 +9,26 @@ KERNEL k_rank_lists
     S_MOV_C0 R9,0x174,ALU
     S_IMAD_I R2,R1,32,R0,ALU
     ADDR R6,R6,R1,8
+    ; The 16 planes are 64 KiB apart. Keep the lane address live while
+    ; four independent loads fly, then wait once before consuming the keys.
+    S_IMAD_WIDE_U32_I R12,R2,4,R4,ALU
     S_MOV_I R3,16384,ALU
     %assign i 0
-    %rep 16
-        S_IMAD_I R10,R3,i,R2,ALU
-        S_ISETP_U32_R CMP_LT,P0,R10,R8,CTRL_YLD(13)
-        S_IMAD_WIDE_U32_I R12,R10,4,R4,ALU
-        S_MOV_I (24+i),-1,ALU
-        S_LDG_E (24+i),R12,0,CTRL_WR(0,4),PRED_P0
-        S_ISETP_U32_I CMP_LT,P1,(24+i),0x80000000,CTRL_WAIT_YLD(1,13)
-        S_LOP3_I (24+i),(24+i),0x7fffffff,LOP3_XOR,ALU,PRED_P1
-        %assign i i+1
+    %rep 4
+        %rep 4
+            S_IMAD_I R10,R3,i,R2,ALU
+            S_ISETP_U32_R CMP_LT,P0,R10,R8,CTRL_YLD(13)
+            S_MOV_I (24+i),-1,ALU
+            S_LDG_E (24+i),R12,(i*65536),CTRL_WR(0,4),PRED_P0
+            %assign i i+1
+        %endrep
+        S_NOP CTRL_WAIT(1,1)
+        %assign i i-4
+        %rep 4
+            S_ISETP_U32_I CMP_LT,P1,(24+i),0x80000000,CTRL_YLD(13)
+            S_LOP3_I (24+i),(24+i),0x7fffffff,LOP3_XOR,ALU,PRED_P1
+            %assign i i+1
+        %endrep
     %endrep
     S_MOV_I R15,0,ALU
     S_ISETP_U32_I CMP_EQ,P4,R0,0,CTRL_YLD(13)
