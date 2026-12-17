@@ -204,7 +204,7 @@ python3 -B tests/test_slot_stream.py compare-heads mixed/qwen35 pair/qwen35 \
   -m main.gguf --ple-gguf ple.gguf --gpu 0 --no-think --kv-fp16
 ```
 
-### Pair Qwen4body projections on SM86 and SM89
+### Pair Qwen4 body projections on SM86 and SM89
 
 Add `-DQ4_BATCH_BODY` to the paired head build for the Qwen4-35B-A3B
 UD-IQ4_XS layout. Two simultaneous decode rows use one persistent graph
