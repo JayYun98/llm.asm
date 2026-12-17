@@ -47,21 +47,31 @@ _start:
     jne fail_gpu
     mov qword [kv_backed],0
     mov byte [partial],1
-    mov edi,1
+.retry:
+    mov edi,513
     call kv_cover
     jmp failed
 .partial_failure:
-    mov byte [partial],0
-    cmp qword [count],1
+    ; Fail on the second plane of either the first or the second stripe.
+    ; Release all handles, including K of the unfinished stripe.
+    movzx eax,byte [partial]
+    cmp [count],rax
     jne failed
     call kv_release
     cmp qword [count],0
     jne failed
+    cmp byte [partial],5
+    je .done
+    mov byte [partial],5
+    jmp .retry
+.done:
+    cmp qword [kv_backed],1048576
+    jne failed
     xor edi,edi
     jmp exit
 fail_gpu:
-    cmp byte [partial],1
-    je _start.partial_failure
+    cmp byte [partial],0
+    jne _start.partial_failure
 failed:
     mov edi,1
 exit:
@@ -78,7 +88,8 @@ gpu_commit_kv:
     jne failed
     cmp byte [partial],0
     je .ok
-    cmp qword [count],1
+    movzx eax,byte [partial]
+    cmp [count],rax
     jne .ok
     xor eax,eax
     ret
