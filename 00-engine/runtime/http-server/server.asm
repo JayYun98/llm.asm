@@ -720,6 +720,9 @@ complete_http:
 
 %include "http.inc"
 %include "json.inc"
+%ifdef Q4_HTTP
+Q4_CONTEXT_ERROR equ 1400             ; internal variant of HTTP 400
+%endif
 %include "request.inc"
 %include "response.inc"
 %include "engine.inc"

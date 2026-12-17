@@ -156,6 +156,15 @@ http_error:
     mov ebp, eax
     put 'HTTP/1.1 '
     mov eax, ebp
+%ifdef Q4_HTTP
+    cmp eax, Q4_CONTEXT_ERROR
+    jne .ordinary
+    mov eax, 400
+    call decimal
+    put ' Bad Request'
+    jmp .body
+.ordinary:
+%endif
     cmp eax, 1004
     jne .status
     mov eax, 404
@@ -215,6 +224,11 @@ http_error:
     jmp small_response
 .generic:
 %ifdef Q4_HTTP
+    cmp ebp, Q4_CONTEXT_ERROR
+    jne .request
+    put '{"error":{"message":"Prompt and max_tokens exceed the engine context length.","type":"invalid_request_error","code":400}}'
+    jmp small_response
+.request:
     cmp ebp, 400
     jne .standard
     put '{"error":{"message":"Invalid or unsupported request. Use /v1/completions with a nonempty prompt, temperature 0 and no streaming.","type":"invalid_request_error","code":400}}'

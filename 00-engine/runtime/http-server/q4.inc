@@ -242,7 +242,10 @@ q4_ack:
     jne fatal
     mov rbx, [q4_slots+rax+Q4Slot.client]
     test rbx, rbx
-    jnz bad_request
+    jz .gone
+    mov eax, Q4_CONTEXT_ERROR
+    jmp http_error
+.gone:
     ret
 .step:
     mov eax, ecx

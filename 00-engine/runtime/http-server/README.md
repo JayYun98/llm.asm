@@ -84,6 +84,9 @@ On 2026-12-01 the CPU-only rig run passed. The server held seven file descriptor
 The separate `q4-server` target binds only to 127.0.0.1. One resident
 Qwen4 child shares weights across two independent histories. The HTTP
 loop admits, steps and cancels requests between mixed scheduler rounds.
+Each slot reserves about 56 MiB in `.bss` for raw and JSON-escaped
+output (about 112 MiB total). These are virtual reservations, not a
+measure of resident memory.
 The server requires a slot-capable child (see the pipe format below).
 The stock single-request engine cannot serve this protocol. With the
 companion Qwen4 slot changes applied, from the root on Linux x86-64

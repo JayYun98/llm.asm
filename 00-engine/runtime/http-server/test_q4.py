@@ -20,6 +20,9 @@ with launch(cmd) as port:
         result = entry["response"]
         assert result["choices"][0]["text"] == job["prompt"][0] * job["max_tokens"]
         assert result["usage"]["prompt_tokens"] == len(job["prompt"])
+    overflow = request(port, TEXT, completion("x" * 4096, 1), 400)
+    assert overflow["error"]["code"] == 400
+    assert "context" in overflow["error"]["message"]
     for fields in (dict(prompt=""), dict(prompt="a\0b"), dict(stream=True),
                    dict(temperature=0.1), dict(stop=["Z"]), dict(top_p=1),
                    dict(max_tokens=2049), dict(prompt="x" * 60000)):
