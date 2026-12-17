@@ -79,6 +79,18 @@ kv_release:
 ; RDI = required sequence length. Host writes each new table entry before
 ; the submission fence. Every plane has 256 u64 block addresses.
 kv_blocks_cover:
+%ifdef Q4_MIXED
+    ; Resident requests already own their full range from BEGIN.
+    cmp byte [slots_on],0
+    jne .ready
+%endif
+    call kv_try_cover
+    jc fail_gpu                    ; standalone inference
+.ready:
+    ret
+
+; CF on allocation failure. Return the partial lease to the pool.
+kv_try_cover:
     push r12
     push r13
     push r14
@@ -102,7 +114,9 @@ kv_blocks_cover:
 .allocate:
     mov rdi,[kv_bytes_block]
     xor esi,esi
-    call alloc_checked
+    call gpu_alloc
+    test rax,rax
+    jz .oom
 .insert:
     mov ecx,r13d
     shl ecx,8
@@ -130,6 +144,14 @@ kv_blocks_cover:
     jmp .grow
 .done:
     mov [kv_used+r13*8],r14
+    clc
+    jmp .return
+.oom:
+    mov [kv_used+r13*8],r14
+    mov edi,r13d
+    call kv_release
+    stc
+.return:
     pop r14
     pop r13
     pop r12

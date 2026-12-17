@@ -10,17 +10,16 @@ mtp_ready: db 0
 section .bss
 layers: resb 960
 slot_current: resd 1
+slots_on: resb 1
 allocated: resd 1
 tables: resb 16*12288
 section .text
 %include "kv_blocks.inc"
 alloc_checked:
-    test esi,esi
-    jz .data
     imul eax,[slot_current],12288
     add eax,tables
     ret
-.data:
+gpu_alloc:
     cmp rdi,1<<20
     jne fail_gpu
     inc dword [allocated]

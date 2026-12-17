@@ -243,8 +243,17 @@ per-query kernel. A finished or canceled request returns all its blocks
 to the process pool after the last fence. Live requests never share blocks.
 The pool retains its high-water allocation until process exit.
 
-Run the allocator fixture with `nasm -Werror -felf64 tests/test_kv_blocks.asm -o blocks.o`,
-`ld -z noexecstack blocks.o -o check-blocks` and `./check-blocks`.
+In slot mode BEGIN reserves enough blocks for prompt tokens plus the
+generation limit minus one (the final output is never fed back). A failed
+reservation returns partial blocks to the pool and rejects only that BEGIN:
+the stream error or zero-count HTTP ACK leaves the live mask unchanged.
+A generous limit can reserve more memory than an early stop needs.
+Standalone inference still grows on demand and exits on allocation failure.
+
+Run `make test-kv-blocks` for allocation, partial OOM, retry and peer isolation.
+For prefill cost compare `--bench --no-mtp --prefill-chunk 512` on the same
+model and GPU with and without Q4_BLOCKS. The pp128 case fits in one block;
+pp512 crosses the boundary and uses the per-query path.
 For shuffled GPU addresses, build a default and an enabled directory with
 `make verify`, save `nm -n kernels.o > syms` in each, then run
 `python3 -B tests/test_blocks.py default blocks`.

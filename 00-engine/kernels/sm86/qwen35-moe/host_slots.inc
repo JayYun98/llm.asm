@@ -290,6 +290,17 @@ slot_begin:
     jc slot_reject
     cmp rcx,[max_seq]
     ja slot_reject
+%ifdef Q4_BLOCKS
+    ; The last emitted token is never fed back. Reserve before publishing
+    ; the live bit or replacing a replay entry, outside any queued chain.
+    lea rdi,[rcx-1]
+    push r8
+    call kv_try_cover
+    pop r8
+    jc slot_reject
+    mov rdx,[processed]
+    mov rax,[gen_count]
+%endif
     mov edi,[slot_current]
     mov [slot_left+rdi*8],rax
     bts [slot_live],edi
