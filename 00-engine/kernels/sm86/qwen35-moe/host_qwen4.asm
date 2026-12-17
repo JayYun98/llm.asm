@@ -1815,7 +1815,7 @@ build_mtp_verify_graph:
     mov byte [mtp_verify_snap],1
     mov rdi,[token_ids_va]
     call emit_forward_layers
-%ifndef SASS_SM120
+%ifndef MTP_DECODE_MATH
     mov byte [mtp_verify_snap],0
 %endif
     mov rdi,[s_mtp_R_snap]
@@ -1848,7 +1848,7 @@ build_mtp_verify_graph:
     xor r8d,r8d
     xor r9d,r9d
     call emit_fast_gemv
-%ifdef SASS_SM120
+%ifdef MTP_DECODE_MATH
     mov byte [mtp_verify_snap],0    ; after the head GEMV: it takes the verify path too
 %endif
     xor ebx,ebx
