@@ -67,6 +67,7 @@ ifeq ($(findstring -DSASS_SM120,$(SASS_DEFINES)),)
 	$(MAKE) $(BUILD)/kernels.o
 	python3 -B tests/test_stream_k_tail.py $(BUILD)/kernels.o
 	$(MAKE) test-ple-rows
+	$(MAKE) test-batch-head
 endif
 
 .PHONY: test-gguf-ple
@@ -127,3 +128,9 @@ test-resident-top2:
 	$(MAKE) BUILD=$(top2_dir) SASS_DEFINES=-DRESIDENT_TOP2 verify
 	nm -n $(top2_dir)/kernels.o > $(top2_dir)/syms
 	python3 -B tests/test_resident_top2.py $(top2_dir)
+
+.PHONY: test-batch-head
+test-batch-head: test_dir = $(BUILD)/batch-head
+test-batch-head:
+	$(MAKE) BUILD=$(test_dir) SASS_DEFINES="-DQ4_MIXED -DQ4_BATCH_HEAD" $(test_dir)/kernels.o
+	python3 -B tests/check_batch_head.py $(test_dir)
