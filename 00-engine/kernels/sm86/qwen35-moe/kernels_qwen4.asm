@@ -1761,6 +1761,12 @@ KERNEL %1
     S_ISETP_U32_I       CMP_EQ, P2, R3, 8, CTRL_ALU(1)
     S_ISETP_U32_I       CMP_GE, P3, R3, 8, CTRL_ALU(1)
 %endif
+%ifdef SASS_SM120
+    %assign _serial 1
+%else
+    %assign _serial %3
+%endif
+%if _serial
     ; Token 0 dot product (wait bar 3 & 4 = mask 24)
     S_FFMA_R            R44, R32, R16, R44, CTRL_WAIT(24, 4)
     S_FFMA_R            R44, R33, R17, R44, CTRL_ALU(4)
@@ -1821,6 +1827,36 @@ KERNEL %1
     S_FFMA_R            R47, R38, R22, R47, CTRL_ALU(4)
     S_FFMA_R            R47, R39, R23, R47, CTRL_ALU(4)
 %endif
+%else
+    ; The scale registers are dead. Reuse them for the first half
+    ; of the other token and R12:15 for its second half. Alternate
+    ; independent chains without reordering products in either sum.
+    %assign _pair 0
+    %rep %2/2
+%if _pair
+    S_LDG_E_128         R16, R50, 0, CTRL_WR_RD_WAIT(3, 0, 0, 1)
+    S_LDG_E_128         R20, R50, 128, CTRL_WR_RD_WAIT(4, 0, 0, 2)
+    S_IMAD_WIDE_U32_I   R50, R28, 1024, R50, CTRL_WAIT(1, 5)
+%endif
+    ; Drain both first-token loads before reusing write barriers 3/4.
+    ; The first FFMA then waits for both second-token loads.
+    S_NOP CTRL_WAIT(24, 6)
+    S_LDG_E_128         R24, (48+4*_pair), 0, CTRL_WR_RD_WAIT(3, 0, 0, 1)
+    S_LDG_E_128         R12, (48+4*_pair), 128, CTRL_WR_RD_WAIT(4, 0, 0, 2)
+    S_IMAD_WIDE_U32_I   (48+4*_pair), R28, 1024, (48+4*_pair), CTRL_WAIT(1, 2)
+    %assign _acc (44+2*_pair)
+    %assign _i 0
+    %rep 8
+        S_FFMA_R        _acc, (32+_i), (16+_i), _acc, CTRL_WAIT(24*(_i=0), 1)
+        S_FFMA_R        (_acc+1), (32+_i), (24+_i-16*(_i>>2)), (_acc+1), CTRL_ALU(3)
+        %assign _i _i+1
+    %endrep
+    %assign _pair _pair+1
+    %endrep
+    %undef _pair
+    %undef _acc
+%endif
+    %undef _serial
     S_BRA               %%lp, PRED_P1, CTRL_ALU(5)
 
     %assign _d 16
