@@ -75,6 +75,11 @@ test-gguf-ple: tests/test_gguf_ple.asm gguf_qwen35.asm | $(BUILD)
 	ld -z noexecstack $(BUILD)/gguf-ple.o -o $(BUILD)/gguf-ple
 	timeout 10 $(BUILD)/gguf-ple
 
+.PHONY: test-serve-replay
+test-serve-replay: $(BUILD)/syscalls.o $(BUILD)/tokenizer.o $(BUILD)/pretok.o
+	python3 -B tests/test_serve_replay.py $(BUILD)
+
+test-decode-checks: test-serve-replay
 .PHONY: test-decode-checks test-kv-cover
 test-kv-cover: tests/test_kv_cover.asm kv_cover.inc | $(BUILD)
 	$(ASM) -o $(BUILD)/kv-cover.o $<

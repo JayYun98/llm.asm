@@ -1,5 +1,5 @@
-; Run the real pipe protocol and tokenizer. Emit the encoder count and
-; prefill IDs on stderr instead of executing a GPU graph.
+; Run the real pipe protocol and tokenizer. Trace sampling, head dispatch,
+; encoder counts and prefill IDs on stderr instead of executing a GPU graph.
 bits 64
 default rel
 extern sys_openat_ro,sys_close,sys_fstat,sys_mmap_file,sys_write_all
@@ -66,15 +66,28 @@ prefill_ids:
     shl rdx,2
     jmp sys_write_all
 
+%macro trace_event 1
+    push qword %1
+    mov edi,2
+    mov rsi,rsp
+    mov edx,1
+    call sys_write_all
+    pop rax
+%endmacro
 init_sampling:
+    trace_event 'I'
     mov dword [sample_history+4],-1
+    ret
 project_head:
+    trace_event 'P'
 flush_graph:
     ret
 sample_logits:
+    trace_event 'S'
     mov eax,[sample_history+4]
     ret
 greedy_head:
+    trace_event 'G'
     mov eax,[text_ids]
     ret
 decode_step_and_head:

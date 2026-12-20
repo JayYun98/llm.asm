@@ -2,6 +2,7 @@
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 
 from test_model import fixture
@@ -29,8 +30,12 @@ def exercise(exe, model, replay):
         exchange(BEGIN, READY, struct.pack("<If", limit, temp) + prompt,
                  struct.pack("<II", len(ids), 0))
         calls += int(not (replay and hit))
+        if limit and temp:
+            trace.extend(b"I")  # sampler setup
         trace.extend(struct.pack("<Q", calls))
         trace.extend(struct.pack(f"<{len(ids)}I", *ids))
+        if limit:
+            trace.extend(b"PS" if temp else b"G")  # project and sample, or greedy
 
     begin(b"abc", [261], limit=2)
     exchange(NEXT, TOKEN, answer=b"abc")
@@ -45,8 +50,15 @@ def exercise(exe, model, replay):
     exchange(NEXT, END)
     begin(b"abd", [260, 100], hit=True, limit=0)
     exchange(NEXT, END)
+    # Cold prefill-only BEGIN must not seed or advance sampling. Its IDs
+    # can be reused even after CANCEL, then a real sample must still work.
+    begin(b"ab ", [260, 32], limit=0, temp=0.7)
+    exchange(CANCEL, ACK)
+    begin(b"ab ", [260, 32], hit=True, temp=0.7)
+    exchange(NEXT, TOKEN, answer=b" ")
+    exchange(NEXT, END)
     exchange(BEGIN, ERROR, bytes(8))
-    begin(b"abd", [260, 100], hit=True)
+    begin(b"ab ", [260, 32], hit=True)
     for word in ("한", "할"):
         raw = word.encode() + b"\x00\xff"
         prompt = b"<|im_start|>" + raw + b"<|im_end|>"
@@ -68,13 +80,15 @@ def exercise(exe, model, replay):
     if result.stdout != rx:
         raise AssertionError("ABI reply mismatch")
     if result.stderr != trace:
-        raise AssertionError("encoder calls or prefill token IDs differ")
+        raise AssertionError("unexpected encoder, prefill, head or sampling trace")
     return calls
 
 
 def main():
-    subprocess.check_call(["make", "-s", "build/syscalls.o", "build/tokenizer.o",
-                           "build/pretok.o"])
+    build = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("build")
+    objects = [build / name for name in ("syscalls.o", "tokenizer.o", "pretok.o")]
+    if len(sys.argv) == 1:
+        subprocess.check_call(["make", "-s", *objects])
     with tempfile.TemporaryDirectory() as tmp:
         model = Path(tmp) / "fixture.gguf"
         fixture(model, (0, 0, 1))
@@ -87,8 +101,7 @@ def main():
             subprocess.check_call(["nasm", "-Werror", "-felf64", "-I./",
                                    "-I../../../../shared/", "-I../../../runtime/http-server/",
                                    *flags, "tests/serve_replay.asm", "-o", obj])
-            subprocess.check_call(["ld", "-z", "noexecstack", "-o", exe, obj,
-                                   "build/syscalls.o", "build/tokenizer.o", "build/pretok.o"])
+            subprocess.check_call(["ld", "-z", "noexecstack", "-o", exe, obj, *objects])
             calls = exercise(exe, model, replay)
             print(flags or "baseline", calls, "encodes; IDs and replies matched")
 

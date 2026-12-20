@@ -130,6 +130,8 @@ serve_abi_loop:
     and     eax, 0x7fffffff             ; clear -0.0 sign bit
     mov     [rel temperature], eax
     mov     dword [rel abi_use_sample], 0
+    cmp     qword [rel abi_remaining], 0
+    je      .temp_ready
     test    eax, eax
     jz      .temp_ready
     mov     dword [rel abi_use_sample], 1
@@ -199,6 +201,10 @@ serve_abi_loop:
     call    prefill_ids
 %endif
 
+    ; A zero-token BEGIN may warm the prefix cache. NEXT checks the
+    ; remaining count before reading the pending token.
+    cmp     qword [rel abi_remaining], 0
+    je      .ready
     cmp     dword [rel abi_use_sample], 0
     jne     .first_sample
     call    greedy_head
@@ -209,6 +215,7 @@ serve_abi_loop:
     call    sample_logits
 .first_ready:
     mov     [rel abi_pending_tok], eax
+.ready:
     mov     dword [rel abi_need_step], 0
     mov     dword [rel abi_active], 1
 

@@ -42,6 +42,20 @@ Decode reuses a persistent on-device graph with a single submission per token. C
 
 Chat accepts one user message per line. `/stats` prints the position, capacity, layer counts and allocated state bytes. `/clear` resets the conversation and recurrent state. `/quit` exits. The default template opens a reasoning block. `--no-think` closes it before generation. `--raw` accepts preformatted text and Qwen control tokens.
 
+## Prefill without generating a token
+
+With `--serve-abi`, send `BEGIN` with a zero token limit and the usual
+temperature and prompt. The engine tokenizes and prefills as usual, then
+returns `READY` with prompt and cached token counts. It skips the output
+head and leaves the sampler's random stream untouched. `NEXT` returns
+`END`. A new `BEGIN` can replace the request directly, or `CANCEL` can
+release it.
+
+Build with `-DSERVE_PREFIX` to warm the Qwen4 prompt checkpoint for a
+later request. Without a checkpoint, prefill alone does not enable KV
+reuse. This is a pipe operation; HTTP requires a positive token limit.
+Run `make test-serve-replay` on Linux x86-64 without a GPU.
+
 ## Greedy pipe lookahead
 
 Build with `SASS_DEFINES=-DABI_AHEAD`. The engine can submit one more
@@ -140,7 +154,8 @@ Both endpoints share the original KV rows. Each checkpoint requires an extra
 `nlinear * (conv_bytes + ssm_bytes) + 40 * hc_dim` bytes of VRAM before
 allocator rounding for DeltaNet, PLE history and the final residual.
 The second allocation is lazy: if it fails, only the latest prompt is
-saved. Failure of the first disables reuse. A hit still runs the head.
+saved. Failure of the first disables reuse. A hit runs the head only for
+a positive token limit.
 Use one process per trust boundary: timings and cached counts reveal reuse.
 
 Run the controller test without a GPU:
