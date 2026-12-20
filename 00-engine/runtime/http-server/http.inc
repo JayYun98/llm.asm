@@ -139,6 +139,14 @@ read_request:
     mov rax, [ticket]
     mov [rbx+Client.ticket], rax
     mov dword [rbx+Client.state], QUEUED
+    cmp qword [queue_timeout_ns], 0
+    je rearm
+    call monotonic_ns
+    add rax, [queue_timeout_ns]
+    mov [rbx+Client.deadline], rax
+    cmp qword [first_waiter], 0
+    jne rearm
+    mov [first_waiter], rbx
     jmp rearm
 
 ; r12 cursor, r13 header end. Delimiters must occur in the counted range.

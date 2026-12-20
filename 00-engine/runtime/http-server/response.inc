@@ -131,6 +131,7 @@ get_response:
     stosb
 %endmacro
     metric 'http_requests_total',requests
+    metric 'queue_timeouts_total',queue_timeouts
     metric 'prefix_cache_hit_tokens_total',cache_hits
     metric 'completion_tokens_total',generated
     metric 'client_aborts_total',aborted

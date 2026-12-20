@@ -30,6 +30,8 @@ while raw_header := source.read(header.size):
         request_id = incoming
         maximum, temperature = struct.unpack_from("<If", payload)
         prompt = payload[8:]
+        if prompt == b"expired":
+            (control / "forwarded").touch()
         assert 0 < maximum <= 2048 and 0 <= temperature <= 2
         if prompt == b"before-error":
             reply(0x1105)

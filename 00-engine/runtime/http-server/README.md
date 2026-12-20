@@ -28,7 +28,7 @@ The default bind address is `127.0.0.1:8080`. Use `--port 0` for a kernel-select
 | --- | --- |
 | `GET /health` | JSON status |
 | `GET /v1/models` | The configured model ID |
-| `GET /metrics` | HTTP requests, generated tokens, cached prefix tokens and active inference aborts as Prometheus text counters |
+| `GET /metrics` | HTTP requests, queue timeouts, generated tokens, cached prefix tokens and active inference aborts as Prometheus text counters |
 | `POST /v1/completions` | Text choices for a string `prompt` |
 | `POST /v1/chat/completions` | Assistant message or streamed deltas for `messages` |
 
@@ -41,6 +41,8 @@ Ordinary responses include token usage and `usage.prompt_tokens_details.cached_t
 Request handling supports HTTP/1.1 origin-form targets, persistent connections, ordered pipelining, Content-Length, chunked bodies with extensions and trailers, and 100-continue. Persistent SSE responses use chunked transfer encoding. Socket writes resume at the unsent byte after backpressure. A write-half close still permits a response. The server accepts headers through 8 KiB and decoded request bodies through 64 KiB. JSON parsing validates UTF-8, escapes, surrogate pairs and number grammar, with a limit of 24 nested containers and 8192 value/key nodes. Idle client slots expire after 60 seconds.
 
 ### Overload
+
+Use `--queue-timeout-ms 200` to limit how long a completion can wait for the engine. The option accepts 1 to 60000 milliseconds and defaults to off. The monotonic timer starts when the full request enters the queue. It excludes uploads, earlier pipelined requests and active inference. On expiry the server sends HTTP 503 with `Retry-After: 1` and closes the connection without forwarding the prompt. The request counts toward both `http_requests_total` and `queue_timeouts_total`.
 
 The server admits 48 connections, including idle keep-alive sockets. Each holds at most one request in the inference queue or engine. When all 48 slots are busy, new connections get HTTP 503 with a JSON error, `Retry-After: 1`, and `Connection: close`. The server rejects these connections before parsing a request, even for `/health`. They do not enter the engine or count toward `http_requests_total`. The retry delay is a hint, not a reservation.
 

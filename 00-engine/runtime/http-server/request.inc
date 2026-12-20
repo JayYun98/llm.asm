@@ -38,19 +38,17 @@ schedule_request:
     cmp dword [engine_busy], 0
     jne .ret
     mov edi, clients
-    mov rdx, -1
-    xor ebx, ebx
-.find:
-    cmp dword [rdi+Client.state], QUEUED
-    jne .next
-    mov rcx, [rdi+Client.ticket]
-    cmp rcx, rdx
-    cmovb rbx, rdi
-    cmovb rdx, rcx
-.next:
-    add rdi, Client_size
-    cmp rdi, clients_end
-    jb .find
+    call oldest_queued
+    cmp qword [queue_timeout_ns], 0
+    je .dispatch
+    test rbx, rbx
+    jz .ret
+    call monotonic_ns
+    cmp rax, [rbx+Client.deadline]
+    jb .dispatch
+    call timeout_client
+    jmp schedule_request
+.dispatch:
     test rbx, rbx
     jz .ret
     mov [active], rbx
@@ -77,6 +75,22 @@ schedule_request:
     call http_error
     jmp schedule_request
 .ret:
+    ret
+
+oldest_queued:
+    mov rdx, -1
+    xor ebx, ebx
+.find:
+    cmp dword [rdi+Client.state], QUEUED
+    jne .next
+    mov rcx, [rdi+Client.ticket]
+    cmp rcx, rdx
+    cmovb rbx, rdi
+    cmovb rdx, rcx
+.next:
+    add rdi, Client_size
+    cmp rdi, clients_end
+    jb .find
     ret
 
 %macro getkey 2

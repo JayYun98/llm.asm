@@ -41,6 +41,7 @@ struc Client
  .scan: resq 1
  .route: resq 1
  .ticket: resq 1
+ .deadline: resq 1
  .tx: resq 1
  .left: resq 1
  .touched: resq 1
@@ -64,6 +65,8 @@ endstruc
 section .rodata
 usage: db 'Usage: asm-llm-server (--mock | --engine PATH) [--model ID] [--template chatml|llama3|qwen3] [--host IPv4] [--port 0..65535]',10
 usage_len equ $-usage
+queue_help: db '  --queue-timeout-ms 1..60000 (default: off)',10
+queue_help_len equ $-queue_help
 fail_text: db 'asm-llm-server: socket or engine failure',10
 fail_len equ $-fail_text
 default_model: db 'mock',0
@@ -74,6 +77,7 @@ opt_model: db '--model',0
 opt_template: db '--template',0
 opt_host: db '--host',0
 opt_port: db '--port',0
+opt_queue_timeout: db '--queue-timeout-ms',0
 tmpl_chatml: db 'chatml',0
 tmpl_qwen3: db 'qwen3',0
 tmpl_llama: db 'llama3',0
@@ -111,6 +115,9 @@ accept_paused: resd 1
 alignb 8
 active: resq 1
 ticket: resq 1
+queue_timeout_ns: resq 1
+first_waiter: resq 1
+queue_timeouts: resq 1
 now: resq 1
 monotonic: resq 2
 requests: resq 1
@@ -149,6 +156,7 @@ _start:
     option opt_template,.template
     option opt_host,.host
     option opt_port,.port
+    option opt_queue_timeout,.queue_timeout
     jmp bad_cli
 .mock:
     mov dword [is_mock], 1
@@ -198,6 +206,18 @@ _start:
     mov rdi, rbp
     call ipv4
     jc bad_cli
+    jmp .pair
+.queue_timeout:
+    mov rdi, rbp
+    call strlen
+    mov rsi, rax
+    call unsigned
+    test rax, rax
+    jz bad_cli
+    cmp rax, 60000
+    ja bad_cli
+    imul rax, 1000000
+    mov [queue_timeout_ns], rax
     jmp .pair
 .port:
     mov rdi, rbp
@@ -280,11 +300,16 @@ _start:
     mov esi, ready_line
     syscall
 .loop:
+    mov r10d, 1000
+    mov rbx, [first_waiter]
+    test rbx, rbx
+    jz .wait
+    call queue_wait
+.wait:
     mov eax, 232
     mov edi, [epfd]
     mov esi, event
     mov edx, 1
-    mov r10d, 1000
     syscall
     cmp eax, EINTR
     je .loop
@@ -350,7 +375,7 @@ _start:
 
 bad_cli:
     mov esi, usage
-    mov edx, usage_len
+    mov edx, usage_len+queue_help_len
     jmp die
 fatal:
     mov esi, fail_text
@@ -543,16 +568,68 @@ accept_client:
 .ret:
     ret
 
+monotonic_ns:
+    mov eax, 228
+    mov edi, 1
+    mov esi, monotonic
+    syscall
+    test eax, eax
+    js fatal
+    imul rax, [monotonic], 1000000000
+    add rax, [monotonic+8]
+    ret
+
+; All tickets have the same wait budget. Recheck the cached head before
+; epoll can accept another connection or reuse the slot for a new request.
+queue_wait:
+    cmp dword [rbx+Client.state], QUEUED
+    jne .refresh
+    call monotonic_ns
+    mov rdx, [rbx+Client.deadline]
+    sub rdx, rax
+    ja .delay
+    call timeout_client
+.refresh:
+    mov edi, clients
+    call oldest_queued
+    mov [first_waiter], rbx
+    mov r10d, 1000
+    test rbx, rbx
+    jnz queue_wait
+    ret
+.delay:
+    lea rax, [rdx+999999]
+    xor edx, edx
+    mov ecx, 1000000
+    div rcx
+    cmp eax, r10d
+    cmovb r10d, eax
+    ret
+
+timeout_client:
+    inc qword [queue_timeouts]
+    mov rax, [now]
+    mov [rbx+Client.touched], rax
+    mov esi, busy_response
+    mov edi, busy_response+busy_len
+    mov eax, SEND_BUSY
+    jmp queue_bytes
+
 expire_clients:
     push rbx
     mov ebx, clients
 .loop:
     cmp dword [rbx+Client.state], 0
     je .next
+    cmp dword [rbx+Client.state], QUEUED
+    jne .idle
+    cmp qword [queue_timeout_ns], 0
+    jne .next
+.idle:
     mov rax, [now]
     sub rax, [rbx+Client.touched]
     mov ecx, 60
-    cmp rbx, clients_end
+    cmp dword [rbx+Client.state], SEND_BUSY
     jb .check
     mov ecx, 1
 .check:

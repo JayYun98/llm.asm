@@ -366,6 +366,47 @@ def stress(s):
           f"{statistics.median(rates):.0f} byte tokens/s")
 
 
+def check_queue_timeout():
+    for value in ("0", "60001", "-1", "1ms", ""):
+        proc = subprocess.run([BINARY, "--mock", "--queue-timeout-ms", value],
+                              capture_output=True, timeout=3)
+        assert proc.returncode == 1 and b"--queue-timeout-ms" in proc.stderr
+
+    with tempfile.TemporaryDirectory(dir=HERE / "build") as temp:
+        control = Path(temp)
+        env = {**os.environ, "ASM_TEST_CONTROL": temp}
+        with server("--engine", str(HERE / "test_adapter.py"), "--model", "external",
+                    "--queue-timeout-ms", "200", env=env) as s:
+            with s.open(TEXT, {"prompt": "partial", "stream": True}) as res:
+                assert json.loads(res.readline()[6:])["choices"][0]["text"] == "one"
+                until((control / "waiting").exists)
+                try:
+                    host = b" HTTP/1.1\r\nHost: local\r\n"
+                    health = b"GET /health" + host + b"\r\n"
+                    body = b'{"prompt":"expired","stream":true}'
+                    post = b"POST /v1/completions" + host + b"Content-Length: " + str(len(body)).encode()
+                    start = time.monotonic()
+                    # Expiring the cached head must also arm the next waiter's deadline.
+                    request = health + post + b"\r\n\r\n" + body
+                    with ThreadPoolExecutor(max_workers=4) as pool:
+                        responses = list(pool.map(s.raw, [request] * 4))
+                    assert time.monotonic() - start >= .2
+                    for response in responses:
+                        assert response.count(b"HTTP/1.1 ") == 2
+                        assert b'{"status":"ok"}HTTP/1.1 503 Service Unavailable\r\n' in response
+                        assert b"Retry-After: 1\r\n" in response and b"Connection: close\r\n" in response
+                        assert json.loads(response.rsplit(b"\r\n\r\n", 1)[1])["error"]["code"] == 503
+                    assert s.json("/health") == {"status": "ok"}
+                    assert s.metrics()["queue_timeouts_total"] == len(responses)
+                finally:
+                    (control / "release").touch()
+                rest = res.read()
+                assert b'"text":"middle"' in rest and rest.endswith(b"data: [DONE]\n\n")
+            assert text(s.json(TEXT, {"prompt": "ok"})) == "ok"
+            assert not (control / "forwarded").exists()
+            assert s.metrics()["client_aborts_total"] == 0
+
+
 def external_cases(control):
     env = {**os.environ, "ASM_TEST_CONTROL": str(control)}
     with server("--engine", str(HERE / "test_adapter.py"), "--model", "external", env=env) as s:
@@ -431,4 +472,5 @@ if __name__ == "__main__":
             check_chat(app, name)
     with tempfile.TemporaryDirectory(dir=HERE / "build") as temp:
         external_cases(Path(temp))
+    check_queue_timeout()
     print("PASS: HTTP, templates, JSON, SSE, IPC, concurrency, abort recovery; all servers and children reaped.")
