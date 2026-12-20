@@ -46,10 +46,20 @@ def main():
     parser.add_argument("model")
     parser.add_argument("--gpu", required=True, type=int)
     parser.add_argument("--ple-gguf", help="Qwen4 per-layer embedding GGUF (the second shard)")
+    parser.add_argument("--check-repeat", action="store_true",
+                        help="require bit-identical default-chunk logits across three fresh runs")
     args = parser.parse_args()
     prompt = "".join(SENTENCE.format(i=i) for i in range(SENTENCES))
     ple = ("--ple-gguf", args.ple_gguf) if args.ple_gguf else ()
     large = logits(args.executable, args.model, args.gpu, prompt, ple)
+    if args.check_repeat:
+        if not all(map(math.isfinite, large)):
+            raise SystemExit("non-finite logits on the first default-chunk run")
+        for run in (2, 3):
+            repeat = logits(args.executable, args.model, args.gpu, prompt, ple)
+            if repeat.tobytes() != large.tobytes():
+                raise SystemExit(f"default-chunk logits changed on run {run}")
+        print(f"default chunk: {len(large)} logits bit-identical across three runs", flush=True)
     small = logits(args.executable, args.model, args.gpu, prompt, (*ple, "--prefill-chunk", str(SMALL_CHUNK)))
     if len(large) != len(small):
         raise SystemExit(f"logit counts differ: {len(large)} vs {len(small)}")

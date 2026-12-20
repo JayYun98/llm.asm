@@ -115,6 +115,9 @@ make SASS_DEFINES=-DSASS_SM120 test-mtp MODEL="$QWEN4" PLE="$PLE" GPU=1
 
 `--tokenize` emits decimal IDs. Token-ID files use little-endian unsigned 32-bit integers. `--tokens` prints generated IDs and `--dump-logits` writes the final full-vocabulary FP32 vector. Tokenization and detokenization run on the host. `--bench` times prompt processing at 128 and 512 tokens and generation at 64 and 128 tokens after warmup. The report includes the commands for hardware timestamps and pinned CUDA reference checks.
 
+Add `--check-repeat` to `tests/test_long_prefill.py` to require bit-identical logits
+across three fresh runs with the default chunk before comparing chunk sizes.
+
 ## Qwen4 resident prompt checkpoint
 
 Build with `make BUILD=build/prefix SASS_DEFINES=-DSERVE_PREFIX` and launch
