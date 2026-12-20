@@ -57,6 +57,10 @@ verify: $(BUILD)/qwen35
 test-emu:
 	$(MAKE) -C ../dense build/kernels_sm86.o
 	python3 -B -m unittest -v tests/test_sass_emu.py
+ifeq ($(findstring -DSASS_SM120,$(SASS_DEFINES)),)
+	$(MAKE) $(BUILD)/kernels.o
+	python3 -B tests/test_stream_k_tail.py $(BUILD)/kernels.o
+endif
 
 .PHONY: test-gguf-ple
 test-gguf-ple: tests/test_gguf_ple.asm gguf_qwen35.asm | $(BUILD)

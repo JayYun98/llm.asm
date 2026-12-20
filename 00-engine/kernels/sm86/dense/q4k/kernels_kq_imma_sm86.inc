@@ -504,14 +504,19 @@ k_swiglu_quant_q8_xs_batch:
 
 ; Minimum term of one BK=64 step on TF32 tensor cores, into the accumulators:
 ; acc[row, tok] += sum_k {-mw0, -mw1, x, x}[row] * {ss0, ss1, 0, 0}[tok]
-; (m16n8k4; lanes t >= 2 carry k = 2, 3: A finite, B zero via P6).
+; (m16n8k4; t < 2 supplies the previous stage, t >= 2 the current one).
 %macro KQ4_MIN_TF32 0
     S_ISUB_R            R8, R113, R59, CTRL_ALU(6)          ; steps done in this range
     S_LOP3_I            R8, R8, 1, LOP3_AND, CTRL_ALU(6)
     S_ISETP_U32_I       CMP_NE, P0, R8, 0, CTRL_YLD(13)     ; P0: the pair is not complete
     S_BRA               %%full, PRED_NP0, CTRL_ALU(5)
     S_BRA               %%skip, PRED_P4, CTRL_ALU(5)        ; first step of a pair: later
-    ; unpaired last step: lanes t < 2 (the previous step, already counted) give 0
+    ; A one-step stream-K range never wrote the previous stage. Mask both
+    ; operands for t < 2: a stale NaN times zero would poison the tile.
+    S_MOV_I             R0, 0, CTRL_ALU(1)
+    S_MOV_I             R1, 0, CTRL_ALU(1)
+    S_MOV_I             R2, 0, CTRL_ALU(1)
+    S_MOV_I             R3, 0, CTRL_ALU(1)
     S_MOV_I             R4, 0, CTRL_ALU(1)
     S_MOV_I             R5, 0, CTRL_ALU(1)
     S_MOV_I             R6, 0, CTRL_ALU(1)
@@ -520,17 +525,21 @@ k_swiglu_quant_q8_xs_batch:
     S_LDS               R5, R124, 64,  CTRL_WR(3, 1), PRED_NP6
     S_LDS               R6, R124, 128, CTRL_WR(3, 1), PRED_NP6
     S_LDS               R7, R124, 192, CTRL_WR(3, 1), PRED_NP6
+    S_LDS               R0, R34, 0,   CTRL_WR(3, 1), PRED_NP6
+    S_LDS               R1, R34, 128, CTRL_WR(3, 1), PRED_NP6
+    S_LDS               R2, R34, 256, CTRL_WR(3, 1), PRED_NP6
+    S_LDS               R3, R34, 384, CTRL_WR(3, 2), PRED_NP6
     S_BRA               %%go, PRED_PT, CTRL_ALU(5)
 %%full:
     S_LDS               R4, R124, 0,   CTRL_WR(3, 1)
     S_LDS               R5, R124, 64,  CTRL_WR(3, 1)
     S_LDS               R6, R124, 128, CTRL_WR(3, 1)
     S_LDS               R7, R124, 192, CTRL_WR(3, 1)
-%%go:
     S_LDS               R0, R34, 0,   CTRL_WR(3, 1)
     S_LDS               R1, R34, 128, CTRL_WR(3, 1)
     S_LDS               R2, R34, 256, CTRL_WR(3, 1)
     S_LDS               R3, R34, 384, CTRL_WR(3, 2)
+%%go:
     S_HMMA_1684_TF32    R64, R0, R4, R64, CTRL_WAIT(8, 2)
     S_HMMA_1684_TF32    R68, R0, R5, R68, CTRL_ALU(2)
     S_HMMA_1684_TF32    R72, R0, R6, R72, CTRL_ALU(2)
