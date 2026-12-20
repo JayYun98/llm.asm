@@ -1,6 +1,7 @@
-; Two-token matvecs for the MTP verify pass: every weight is read and unpacked once.
+; Two-token matvecs for the MTP verify pass: both tokens share weight loads.
 ; Each token keeps its own accumulator and repeats the operations of the single-token
 ; kernel in the same order, so both outputs are bit-identical to two separate launches.
+;   Q8_0, Q6_K and SM120 Q5_K:
 ;   grid = ((M + 3) / 4, 1, 1), block = 128, regs = 64, shmem = 0x400
 ;   c0[0x160] u64 w_va, c0[0x168] u64 y_va ([2, M] f32), c0[0x170] u64 x_va ([2, K])
 ;   c0[0x178] u32 M, c0[0x17c] u32 K, c0[0x180] u32 row_stride, c0[0x188] u64 xds_va ([2, K/32])
@@ -28,8 +29,8 @@
     S_IMAD_WIDE_U32_R   R6, R1, R4, R6, CTRL_ALU(6)
 %endmacro
 
-; PAIR_EPILOGUE acc0, acc1, tmp0, tmp1: reduce both accumulators over the warp and store.
-%macro PAIR_EPILOGUE 4
+; PAIR_EPILOGUE acc0, acc1, tmp0, tmp1 [, GGUF ABI]: reduce both accumulators over the warp and store.
+%macro PAIR_EPILOGUE 4-5 0
     %assign _d 16
     %rep 5
         S_SHFL_BFLY     %3, %1, _d, CTRL_WR(1, 1)
@@ -40,11 +41,27 @@
     %endrep
     S_ISETP_U32_I       CMP_NE, P0, R0, 0, CTRL_YLD(13)
     S_EXIT              PRED_P0, CTRL_ALU(4)
+%if %5
+    S_MOV_C0            R6, 0x160, CTRL_ALU(1)
+    S_MOV_C0            R7, 0x164, CTRL_ALU(1)
+    S_MOV_C0            R14, 0x18c, CTRL_ALU(1)
+    S_MOV_C0            R2, 0x180, CTRL_ALU(6)
+%else
     S_MOV_C0            R6, 0x168, CTRL_WAIT(WB120(1), 1)
     S_MOV_C0            R7, 0x16c, CTRL_ALU(1)
     S_MOV_C0            R2, 0x178, CTRL_ALU(6)
+%endif
     S_IMAD_WIDE_U32_I   R6, R1, 4, R6, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R8, R2, 4, R6, CTRL_ALU(6)
+%if %5
+    S_ISETP_U32_I       CMP_EQ, P2, R14, 0, CTRL_YLD(13)
+    S_BRA               %%store, PRED_P2, CTRL_ALU(5)
+    S_LDG_E             %3, R6, 0, CTRL_WR(1, 1)
+    S_LDG_E             %4, R8, 0, CTRL_WR(1, 4)
+    S_FADD_R            %1, %1, %3, CTRL_WAIT(2, 1)
+    S_FADD_R            %2, %2, %4, CTRL_ALU(6)
+%%store:
+%endif
     S_STG_E             R6, 0, %1, CTRL_ALU(1)
     S_STG_E             R8, 0, %2, CTRL_ALU(6)
     FINISH
@@ -212,6 +229,7 @@ KERNEL k_matvec_q6_k_pair
 .done:
     PAIR_EPILOGUE R29, R56, R20, R21
 
+%ifdef SASS_SM120
 ; ============================================================================
 ; k_gemv_q5k_pair: k_gemv_q5k_1w for two tokens (K multiple of 256).
 ;   x0 in R16..23, x1 in R56..63, accumulators R29 and R37.
@@ -372,3 +390,98 @@ KERNEL k_gemv_q5k_pair
     S_BRA               .lp, PRED_PT, CTRL_ALU(5)
 .done:
     PAIR_EPILOGUE R29, R37, R20, R21
+
+%else
+; Same cbuf and launch as k_mv_q4kg / k_mv_q5kg, with two contiguous rows
+; of activations and outputs. One four-block stage per trip, in decode order.
+%macro MVG_PAIR 2
+    S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R               R1, SR_CTAID_X, CTRL_WR(1, 1)
+    S_MOV_C0            R2, 0x184, CTRL_ALU(1)              ; blocks per row
+    S_MOV_C0            R5, 0x188, CTRL_ALU(1)              ; row bytes
+    S_MOV_I             R13, 1, CTRL_ALU(1)
+    S_MOV_I             R12, F32_ZERO, CTRL_ALU(1)
+    S_MOV_I             R68, F32_ZERO, CTRL_ALU(1)
+    S_MOV_C0            R4, 0x168, CTRL_ALU(1)              ; W
+    S_MOV_C0            R6, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R8, 0x170, CTRL_ALU(1)              ; xq
+    S_MOV_C0            R9, 0x174, CTRL_ALU(1)
+    S_MOV_C0            R10, 0x178, CTRL_ALU(1)             ; xds
+    S_MOV_C0            R11, 0x17c, CTRL_ALU(1)
+    S_MOV_C0            R15, 0x180, CTRL_ALU(1)             ; M
+    S_NOP               CTRL_WAIT(3, 1)
+    S_SHF_R_U32_I       R16, R0, 5, CTRL_ALU(1)             ; warp
+    S_LOP3_I            R0, R0, 31, LOP3_AND, CTRL_ALU(6)   ; lane
+    S_IMAD_I            R1, R1, 4, R16, CTRL_ALU(1)         ; row
+    S_SHF_R_U32_I       R17, R0, 3, CTRL_ALU(1)             ; b
+    S_LOP3_I            R18, R0, 7, LOP3_AND, CTRL_ALU(1)   ; c
+    S_MOV_R             R7, R6, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_GE, P0, R1, R15, CTRL_YLD(13)
+    S_EXIT              PRED_P0, CTRL_ALU(5)
+    S_SHF_R_U32_I       R19, R18, 1, CTRL_ALU(1)            ; j
+    S_LOP3_I            R20, R18, 1, LOP3_AND, CTRL_ALU(1)  ; c % 2
+    S_MOV_R             R6, R4, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_GE, P5, R19, 2, CTRL_ALU(1)     ; P5: sub-blocks 4..7
+    S_LOP3_I            R21, R19, 1, LOP3_AND, CTRL_ALU(6)
+    S_ISETP_U32_I       CMP_NE, P6, R21, 0, CTRL_ALU(1)     ; P6: j odd
+    S_MOV_I             R21, 0x01010101, CTRL_ALU(1)        ; dp4a ones (activation sums)
+    ; R4:R5 <- block head of (row, b): W + row * stride + b * BS; R6:R7 nibbles + 16 c
+    S_IMAD_WIDE_U32_R   R6, R1, R5, R6, CTRL_ALU(6)
+    S_IMAD_I            R22, R17, %2, RZ, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R6, R22, 1, R6, CTRL_ALU(6)
+    S_MOV_R             R4, R6, CTRL_ALU(1)
+    S_MOV_R             R5, R7, CTRL_ALU(1)
+    S_SHL_I             R23, R18, 4, CTRL_ALU(6)            ; 16 c
+    S_IMAD_WIDE_U32_I   R6, R23, 1, R6, CTRL_ALU(1)
+    ; xq + b * 256 + 64 j + 16 (c % 2); xds + b * 64 + 16 j
+    S_IMAD_I            R25, R17, 256, RZ, CTRL_ALU(1)
+    S_IMAD_I            R26, R17, 64, RZ, CTRL_ALU(6)
+    S_IMAD_I            R25, R19, 64, R25, CTRL_ALU(1)
+    S_IMAD_I            R26, R19, 16, R26, CTRL_ALU(6)
+    S_IMAD_I            R25, R20, 16, R25, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R8, R25, 1, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R10, R26, 1, R10, CTRL_ALU(6)
+%if %1 == 5
+    S_IMAD_WIDE_U32_I   R14, R20, 16, R4, CTRL_ALU(6)       ; qh: head + 16 (c % 2) (+ 16 in the load)
+%endif
+    S_IMAD_WIDE_U32_I   R60, R2, 256, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R62, R2, 64, R10, CTRL_ALU(1)
+    S_MOV_I             R3, 0, CTRL_ALU(6)
+%%lp:
+    S_ISETP_U32_R       CMP_LT, P2, R17, R2, CTRL_YLD(13)
+    MVG_LOAD R24, R28, R32, R40, R44, 0, 0, 0, 1, PRED_P2, (%1 == 5)
+    S_LDG_E_128         R48, R60, 0, CTRL_WR_RD_WAIT(2, 0, 0, 1), PRED_P2
+    S_LDG_E_128         R52, R60, 32, CTRL_WR_RD_WAIT(2, 0, 0, 1), PRED_P2
+    S_LDG_E_128         R56, R62, 0, CTRL_WR_RD_WAIT(2, 0, 0, 1), PRED_P2
+    S_IADD3_I           R3, R3, 4, RZ, CTRL_ALU(6)
+    S_ISETP_U32_R       CMP_LT, P1, R3, R2, CTRL_ALU(1)
+    S_IADD3_I           R17, R17, 4, RZ, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R4, R13, (4 * %2), R4, CTRL_WAIT(1, 1)
+    S_IMAD_WIDE_U32_I   R6, R13, (4 * %2), R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R8, R13, 1024, R8, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R10, R13, 256, R10, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R60, R13, 1024, R60, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R62, R13, 256, R62, CTRL_ALU(1)
+%if %1 == 5
+    S_IMAD_WIDE_U32_I   R14, R13, (4 * %2), R14, CTRL_ALU(1)
+    ; MVG_COMPUTE consumes the high bits in place.
+    S_MOV_R             R64, R44, CTRL_WAIT(2, 1)
+    S_MOV_R             R65, R45, CTRL_ALU(1)
+    S_MOV_R             R66, R46, CTRL_ALU(1)
+    S_MOV_R             R67, R47, CTRL_ALU(1)
+%endif
+    MVG_COMPUTE R24, R28, R32, R40, R44, 2, PRED_P2, (%1 == 5)
+    S_MOV_R             R69, R12, CTRL_ALU(1)
+    S_MOV_R             R12, R68, CTRL_ALU(1)
+    MVG_COMPUTE R24, R28, R48, R56, R64, 4, PRED_P2, (%1 == 5)
+    S_MOV_R             R68, R12, CTRL_ALU(1)
+    S_MOV_R             R12, R69, CTRL_ALU(6)
+    S_BRA               %%lp, PRED_P1, CTRL_ALU(5)
+    PAIR_EPILOGUE R12, R68, R20, R21, 1
+%endmacro
+
+KERNEL k_mv_q4kg_pair
+    MVG_PAIR 4, 144
+KERNEL k_mv_q5kg_pair
+    MVG_PAIR 5, 176
+%endif

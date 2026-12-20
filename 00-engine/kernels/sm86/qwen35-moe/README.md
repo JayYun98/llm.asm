@@ -110,6 +110,7 @@ python3 tests/test_parity.py build/qwen35 "$MODEL" --gpu 1 --kv-fp16 --dense "$D
 python3 tests/test_chat.py build/qwen35 "$MODEL" --gpu 1 --kv-fp16 --long-tokens 8192
 python3 tests/test_sampling.py build/qwen35 "$MODEL" --gpu 1
 make test-long-prefill MODEL="$MODEL" GPU=1 [PLE="$PLE"]
+make test-mtp MODEL="$QWEN4" PLE="$PLE" GPU=1
 make SASS_DEFINES=-DSASS_SM120 test-mtp MODEL="$QWEN4" PLE="$PLE" GPU=1
 ```
 

@@ -100,7 +100,7 @@ test-pdl: $(BUILD)/libpdl_test.so tests/test_pdl_bake.py
 
 # GPU checks (need a GPU, so not in CI). Build with the same SASS_DEFINES as the target, e.g.
 #   make SASS_DEFINES=-DSASS_SM120 test-mtp MODEL=qwen4.gguf PLE=qwen4-ple.gguf GPU=0
-# test-mtp checks MTP against --no-mtp on Qwen4; its parity fixes are SM120 only.
+# test-mtp checks MTP against --no-mtp on Qwen4 (SM86 or SM120).
 GPU ?= 0
 .PHONY: test-mtp test-long-prefill test-max-seq-hint
 test-mtp: $(BUILD)/qwen35

@@ -2,8 +2,8 @@
 import argparse
 import subprocess
 
-# (prompt, token count). The long cases cross position 512, where attention
-# switches to split-K stripes, from both sides of the prefill boundary.
+# (prompt, token count). The long cases cross positions 512 and 1024, where attention
+# switches to split-K stripes on SM120 and SM86 respectively.
 FILLER = "The river runs past the old mill, and the miller counts every sack of grain. "
 CASES = [
     ("Name the capital of France.", 128),
@@ -11,6 +11,7 @@ CASES = [
     ("Write a short story about a lighthouse keeper.", 128),
     ("Scrivi una ricetta per la carbonara.", 128),
     ("Write a Python function that reverses a linked list.", 128),
+    ("Implement a complete chess game in Python with all rules, undo and unit tests.", 1536),
     (FILLER * 25 + "Continue the story.", 250),
     (FILLER * 60 + "Continue the story.", 250),
 ]
@@ -34,11 +35,19 @@ def main():
         for prompt, count in CASES:
             single = generate(cfg, prompt, count, "--no-mtp", kv)
             mtp = generate(cfg, prompt, count, kv)
-            split = next((i for i, (a, b) in enumerate(zip(single, mtp)) if a != b), None)
-            ok = single == mtp and single
+            split = next((i for i, (a, b) in enumerate(zip(single, mtp)) if a != b),
+                         min(len(single), len(mtp)) if len(single) != len(mtp) else None)
+            ok = bool(single) and single == mtp
             failures += not ok
             print(f"{'ok  ' if ok else 'FAIL'} {kv} {prompt[:32]!r}: {len(single)}/{len(mtp)} IDs, "
                   f"first difference {split}", flush=True)
+            if not ok:
+                # A changing baseline cannot establish a verify-path regression.
+                # Keep the original failure even if a retry happens to match.
+                repeat_single = generate(cfg, prompt, count, "--no-mtp", kv)
+                repeat_mtp = generate(cfg, prompt, count, kv)
+                print(f"     repeat matches: --no-mtp={single == repeat_single}, "
+                      f"MTP={mtp == repeat_mtp}", flush=True)
     assert not failures, f"{failures} cases differ"
 
 

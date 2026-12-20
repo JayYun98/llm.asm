@@ -2374,12 +2374,13 @@ kq_ffn_pack:
 %endif
 
 %ifndef SASS_SM120
-; kq_mv_gguf: RBX = tensor, R12 = x_va, R13 = y_va, R14D = flags. One token
-; (batch 1), Q4_K / Q5_K GGUF blocks, no mul_sigmoid, K % 256 == 0, W 16-byte
+; kq_mv_gguf: RBX = tensor, R12 = x_va, R13 = y_va, R14D = flags. Decode or
+; two-token verify, Q4_K / Q5_K GGUF blocks, no mul_sigmoid, K % 256 == 0, W 16-byte
 ; aligned: x to Q8_1 (k_quant_q8_1_vec, once per x), then k_mv_q4kg / k_mv_q5kg
 ; (one warp per row, Y (+)= W x); EAX = 1. Else EAX = 0, nothing emitted.
 ; Keeps every register but RAX.
 kq_mv_gguf:
+    extern k_mv_q4kg_pair, k_mv_q5kg_pair
     push rcx
     push rdx
     push rsi
@@ -2390,7 +2391,12 @@ kq_mv_gguf:
     cmp byte [use_imma],0
     je .no
     cmp qword [batch],1
+    je .shape
+    cmp byte [mtp_verify_snap],0
+    je .no
+    cmp qword [batch],2
     jne .no
+.shape:
     test r14d,2
     jnz .no
     mov ecx,[rbx+tensor.k]
@@ -2409,9 +2415,17 @@ kq_mv_gguf:
     cmp dword [rbx+tensor.type],13
     jne .no
 .go:
+    cmp qword [batch],2
+    jne .quant
+    add ecx,ecx
+    mov edi,k_mv_q4kg_pair
+    cmp dword [rbx+tensor.type],12
+    je .quant
+    mov edi,k_mv_q5kg_pair
+.quant:
     push rdi
     mov rdi,r12
-    call emit_decode_quant          ; ECX = K
+    call emit_decode_quant          ; ECX = batch * K
     pop rdi
     mov [args+0x00],r13             ; Y
     mov rax,[rbx+tensor.offset]
@@ -2712,15 +2726,12 @@ emit_fast_gemv:
     mov r15,r8                      ; scale_va
     mov eax,[rbx+tensor.type]
     mov ecx,[rbx+tensor.k]
-%ifdef SASS_SM120
-    ; MTP verify must pick the token that single-token decode picks, so it runs
-    ; the int8-activation kernels too. They read one shared quantized vector
-    ; (imma_q), so emit them once per token. SM120 only: SM86 has no paired
-    ; kernels and keeps the batched verify (not measured there).
+    ; Verify must use decode arithmetic even when both tokens share a launch.
     cmp byte [mtp_verify_snap],0
     je .dispatch
     cmp qword [batch],1
     je .dispatch
+%ifdef SASS_SM120
     call try_pair_gemv
     jc .done
     cmp eax,14
@@ -2737,11 +2748,71 @@ emit_fast_gemv:
     je .dispatch
     test ecx,1023
     jnz .dispatch
+%else
+    extern k_gemv_q8_dp4a_pair, k_matvec_q6_k_pair
+    cmp eax,12
+    je .verify_gguf
+    cmp eax,13
+    je .verify_gguf
+    cmp eax,14
+    je .verify_q6
+    cmp eax,8
+    jne .dispatch
+    test r9d,r9d                    ; preserve the caller's four-warp selection
+    jnz .dispatch
+    cmp qword [rbx+tensor.imma],0
+    je .dispatch
+    test ecx,1023
+    jnz .dispatch
+    jmp .verify_pair
+.verify_gguf:
+    cmp qword [batch],2
+    je .dispatch                    ; kq_mv_gguf checks the decode layout
+    jmp .per_token
+.verify_q6:
+    cmp byte [use_imma],0
+    je .dispatch
+    test ecx,255
+    jnz .dispatch
+.verify_pair:
+    cmp qword [batch],2
+    jne .per_token
+    test r14d,r14d
+    jnz .per_token
+    mov rdi,r12
+    add ecx,ecx
+    call emit_decode_quant
+    mov edi,k_matvec_q6_k_pair
+    WEIGHT_VA 0x00,rbx
+    cmp dword [rbx+tensor.type],14
+    je .pair_args
+    mov edi,k_gemv_q8_dp4a_pair
+    ARG64_AT 0x00,[rbx+tensor.imma]
+.pair_args:
+    mov [args+0x08],r13
+    ARG64_AT 0x10,[imma_q]
+    ARG32_AT 0x18,[rbx+tensor.n]
+    ARG32_AT 0x1c,[rbx+tensor.k]
+    ARG32_AT 0x20,[rbx+tensor.row]
+    ARG64_AT 0x28,[imma_sc]
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+    mov esi,[rbx+tensor.n]
+    add esi,3
+    shr esi,2
+    OP_EX edi,rsi,128,64,1024
+    jmp .done
+%endif
 .per_token:
     push qword [batch]
     push rbp
     xor ebp,ebp
     mov qword [batch],1
+%ifndef SASS_SM120
+    ; A cached Q8_1 input skips the quantizer that normally sets the Q6_K grid.
+    mov dword [grid_y],1
+    mov dword [grid_z],1
+%endif
 .per_token_next:
     mov rdi,rbx
     mov rsi,r12
@@ -2765,7 +2836,6 @@ emit_fast_gemv:
     pop qword [batch]
     jmp .done
 .dispatch:
-%endif
     cmp eax,8
     je .try_q8
     cmp eax,12
@@ -3200,7 +3270,7 @@ emit_fast_gemv:
     call kq_pack_gemm               ; the pack's batched GEMM on the GGUF blocks
     test eax,eax
     jnz .done
-    call kq_mv_gguf                 ; one token: the pack's GEMV on the GGUF blocks
+    call kq_mv_gguf                 ; decode or two-token verify on the GGUF blocks
     test eax,eax
     jnz .done
 %endif
@@ -3372,10 +3442,8 @@ emit_fast_gemv:
     mov dword [grid_z],1
     cmp dword [rbx+tensor.n],256
     jb .q5_1w
-%ifdef SASS_SM120
     cmp byte [mtp_verify_snap],0    ; same kernel as single-token decode
     jne .q5_1w
-%endif
     mov edi,k_gemv_q5k_b4
     cmp qword [batch],4
     je .q5_bn_go
@@ -3499,10 +3567,8 @@ emit_fast_gemv:
     mov dword [grid_z],1
     cmp dword [rbx+tensor.n],256
     jb .q6_1w
-%ifdef SASS_SM120
     cmp byte [mtp_verify_snap],0    ; same kernel as single-token decode
     jne .q6_1w
-%endif
     mov edi,k_gemv_q6k_b4
     cmp qword [batch],4
     je .q6_bn_go
@@ -3630,10 +3696,8 @@ emit_fast_gemv:
 .try_bf16:
     cmp qword [batch],2
     jb .fallback
-%ifdef SASS_SM120
     cmp byte [mtp_verify_snap],0    ; same kernel as single-token decode
     jne .fallback
-%endif
     mov eax,[rbx+tensor.n]
     test eax,63
     jnz .fallback
@@ -4982,7 +5046,16 @@ emit_one_layer:
 .fa_attn_dec:
     cmp qword [batch],4
     ja .fa_vector
+%ifndef SASS_SM120
+    ; Qwen4 verify and decode must switch reductions on the same token.
+    cmp byte [is_qwen4],0
+    je .fa_stripe_threshold
+    cmp qword [position],DECODE_LONG_POSITION
+    jmp .fa_check_stripes
+.fa_stripe_threshold:
+%endif
     cmp qword [position],STRIPE_POSITION
+.fa_check_stripes:
     jb .fa_vector
     cmp qword [hdim],256
     jne .fa_vector
@@ -5344,15 +5417,11 @@ emit_one_layer:
     cmp qword [dim],2048
     jne .router_gemv
     cmp qword [batch],1
-%ifdef SASS_SM120
     je .router_b1
     cmp byte [mtp_verify_snap],0
     je .router_gemv
     jmp .router_single              ; MTP verify: the per-token router below
 .router_b1:
-%else
-    jne .router_gemv
-%endif
 %ifdef SASS_SM120
 %ifndef NO_D4_ROUTER_NORM_BF16
     ; D4 Cut 1: BF16 router, two rows per CTA (129 CTAs), with the top-8 rank folded in
@@ -5487,7 +5556,6 @@ emit_one_layer:
 .router_d3_f32:
 %endif
 %endif
-%ifdef SASS_SM120
 .router_single:
     ; MTP verify repeats the decode kernel, which handles one token.
     mov rbx,[batch]
@@ -5496,9 +5564,7 @@ emit_one_layer:
     mov dword [grid_z],1
     mov rsi,[experts]
     inc rsi
-%endif
     OP_EX k_router_gemv2048,rsi,256,40,1024
-%ifdef SASS_SM120
     mov eax,[dim]
     shl rax,2
     add [args+0x08],rax
@@ -5508,7 +5574,6 @@ emit_one_layer:
     add qword [args+0x30],4
     dec rbx
     jnz .router_next
-%endif
     jmp .moe_topk
 .router_gemv:
     OP_EX k_gemv_f32_4w,rsi,128,48,1024
@@ -6934,9 +6999,8 @@ quant_multi_input:
 emit_decode_quant:
     ; RDI is the FP32 input and ECX is the number of elements.
     cmp rdi,[decode_q_input]
-%ifdef SASS_SM120
     jne .quantize
-    ; The length matters only for the two-token MTP verify (try_pair_gemv). The
+    ; The length matters only for the two-token MTP verify. The
     ; inline-Q8 writers (D2, D4, D8) set decode_q_input with length 0. D2's run at
     ; batch 1 only; at batch>1 a zero length re-quantizes the same FP32 rows.
     cmp qword [batch],1
@@ -6944,9 +7008,6 @@ emit_decode_quant:
     cmp ecx,[decode_q_len]
     jbe .done
 .quantize:
-%else
-    je .done
-%endif
     mov [decode_q_input],rdi
     mov [decode_q_len],ecx
     ARG64_AT 0x00,[imma_q]

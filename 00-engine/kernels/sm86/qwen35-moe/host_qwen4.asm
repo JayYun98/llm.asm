@@ -1636,7 +1636,7 @@ build_mtp_draft_graphs:
     push r13
     push r14
     push qword [batch]
-    cmp qword [mtp_pos],STRIPE_POSITION
+    cmp qword [mtp_pos],DECODE_LONG_POSITION
     setae byte [mtp_draft_long]
 
     ; Helper inline: bake draft0 (R_in = s_mtp_R_last) then draft1 (R_in = sR)
@@ -1745,7 +1745,7 @@ build_mtp_draft_graphs:
 build_mtp_verify_graph:
     push rbx
     push qword [batch]
-    cmp qword [position],STRIPE_POSITION
+    cmp qword [position],DECODE_LONG_POSITION
     setae byte [mtp_verify_long]
     mov rax,[mtp_verify_pool]
     mov [target_pool],rax
@@ -1754,9 +1754,6 @@ build_mtp_verify_graph:
     mov byte [mtp_verify_snap],1
     mov rdi,[token_ids_va]
     call emit_forward_layers
-%ifndef SASS_SM120
-    mov byte [mtp_verify_snap],0
-%endif
     mov rdi,[s_mtp_R_snap]
     mov rsi,[sR]
     mov edx,[hc_dim]
@@ -1777,9 +1774,7 @@ build_mtp_verify_graph:
     xor r8d,r8d
     xor r9d,r9d
     call emit_fast_gemv
-%ifdef SASS_SM120
-    mov byte [mtp_verify_snap],0    ; after the head GEMV: it takes the verify path too
-%endif
+    mov byte [mtp_verify_snap],0    ; the output head must use decode arithmetic too
     xor ebx,ebx
 .bmg_am:
     mov rsi,[vocab]
@@ -1807,7 +1802,7 @@ build_mtp_graphs:
     push rbx
     push qword [batch]
 
-    ; 1. Bake mtp_verify_pool (batch=4 trunk + snapshots + R_snap + batched head + 4 argmaxes)
+    ; 1. Bake mtp_verify_pool (K + 1 tokens, snapshots, batched head and argmaxes)
     call build_mtp_verify_graph
 
     ; 2. Bake mtp_rst_pools[0..2] (restore snap[slot]) and mtp_rst_pools[3] (sR[3] -> s_mtp_R_last)
@@ -1856,8 +1851,8 @@ mtp_run_static_draft:
     push qword [batch]
     mov ebx,edx
     mov r12,rsi
-    ; Rebake draft pools once if kv_pos crosses 512
-    cmp r12,STRIPE_POSITION
+    ; Rebake draft pools when kv_pos crosses the decode boundary.
+    cmp r12,DECODE_LONG_POSITION
     setae al
     cmp al,[mtp_draft_long]
     je .msd_ready
@@ -1921,16 +1916,14 @@ mtp_decode_step_and_head:
     add rax,MTP_K+2
     cmp rax,[max_seq]
     ja .mtp_single_fb
-%ifdef SASS_SM120
     ; One verify batch cannot mix the two attention kernels.
     mov rax,[position]
-    cmp rax,STRIPE_POSITION
+    cmp rax,DECODE_LONG_POSITION
     jae .mtp_round
     add rax,MTP_K
-    cmp rax,STRIPE_POSITION
+    cmp rax,DECODE_LONG_POSITION
     jae .mtp_single_fb
 .mtp_round:
-%endif
 
     push rbx
     push rbp
@@ -1984,9 +1977,9 @@ mtp_decode_step_and_head:
     mov edx,MTP_K+1
     call qwen4_ple_stage
 
-    ; 4. Trunk verify batch = K + 1 (= 4) via pre-baked mtp_verify_pool (ONE doorbell ring!)
-    ; Rebake verify pool once if position crosses 512 (activates 8-way split-K stripes!)
-    cmp qword [position],STRIPE_POSITION
+    ; 4. Trunk verify batch = K + 1 via the pre-baked mtp_verify_pool.
+    ; Match the persistent decode graph when it switches to striped attention.
+    cmp qword [position],DECODE_LONG_POSITION
     setae al
     cmp al,[mtp_verify_long]
     je .mtp_ver_ready
