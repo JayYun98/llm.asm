@@ -100,6 +100,18 @@ build_turn:
 prefill_ids:
     mov [chunk_input],rsi
     mov [chunk_remaining],rdx
+%ifdef PAGED_KV
+    ; The whole prompt is known. Cover it once without changing the
+    ; arithmetic chunk boundaries; forward still checks every chunk.
+    cmp rdx,[prefill_limit]
+    jbe .loop
+    mov rdi,[position]
+    add rdi,rdx
+    jc .loop
+    cmp rdi,[max_seq]
+    ja .loop
+    call kv_cover
+%endif
 .loop:
     mov rdx,[chunk_remaining]
     test rdx,rdx

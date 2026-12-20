@@ -415,6 +415,8 @@ gpu_reserve_kv:
     jmp alloc_va
 
 ; RDI = bytes, RSI = next unpopulated address in a private KV span.
+; On failure ECX is 1 only for an allocation rejected before mapping.
+; Once UVM creation has started, retrying at the same VA is unsafe.
 gpu_commit_kv:
     mov rdx,rsi
     xor esi,esi
@@ -438,6 +440,10 @@ gpu_alloc:
 
     ; Determine page_size: 2 MiB if (!sysmem && size >= 8 MiB), else 4 KiB
     mov     r14, 0x1000                 ; page_size = 4KB
+%ifdef PAGED_KV
+    test    rdx, rdx                    ; private KV spans have 4 KiB alignment
+    jnz     .pg_ready
+%endif
     test    r13d, GPU_ALLOC_SYSMEM
     jnz     .pg_ready
     cmp     r12, (8 << 20)
@@ -639,7 +645,15 @@ gpu_alloc:
     ; A failed BAR mapping still owns its RM allocation. Return it before
     ; the caller retries with an unmapped VRAM object and staged DMA.
     FREE_RM_MEMORY ebp
+%ifdef PAGED_KV
+    xor     ecx, ecx
+    jmp     .failed
 .fail:
+    mov     ecx, 1
+.failed:
+%else
+.fail:
+%endif
     xor     eax, eax
     xor     edx, edx
 .ret:

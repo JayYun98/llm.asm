@@ -148,12 +148,15 @@ context and prefill options.
 
 Build with `SASS_DEFINES=-DPAGED_KV` and run with `--no-mtp`. Reserve the
 full virtual address range but populate K and V in 1 MiB increments before
-issuing a graph. The last mapping is rounded to 4 KiB. Chat /stats includes
+issuing a graph. Cover a known multi-chunk prompt before its first
+chunk, mapping up to eight increments per plane at once. Decode still
+grows the cache on demand. Only a backing allocation rejected before mapping
+is retried in 1 MiB pieces. The last mapping is rounded to 4 KiB. Chat /stats includes
 the mapped KV bytes. Mappings are retained across /clear; no eviction or
 cross-request sharing. Only active when MTP is **off**. With MTP the engine
 allocates the full cache at startup. Demand backing can instead run out of
 VRAM during prefill or generation: `fail_gpu` terminates the process before
-launching the next graph. The 1 MiB chunks use 4 KiB GPU pages, even for
+launching the next graph. These runs use 4 KiB GPU pages, even for
 long contexts where eager allocation can use 2 MiB pages.
 
 Run `make test-kv-cover` on Linux x86-64 to check coverage and handle cleanup without a GPU.

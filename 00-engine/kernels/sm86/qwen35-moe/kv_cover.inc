@@ -21,7 +21,7 @@ kv_cover:
 .next:
     mov r14,r15
     sub r14,[kv_backed]
-    mov eax,1<<20
+    mov eax,8<<20                     ; coalesce only pages already due
     cmp r14,rax
     cmova r14,rax
     xor r12d,r12d
@@ -60,9 +60,32 @@ kv_handles: resd 64*2*4096
 kv_count: resd 1
 section .text
 kv_map:
+    push rdi
+    push rsi
     call gpu_commit_kv
+    pop rsi
+    pop rdi
     test rax,rax
+    jnz .record
+    test ecx,ecx
     jz fail_gpu
+    cmp rdi,1<<20
+    jbe fail_gpu
+    ; Preserve plane order. Record each handle even if the next page
+    ; fails before kv_backed can advance. The last page may be short.
+    push rbx
+    mov rbx,rdi
+.small:
+    mov edi,1<<20
+    cmp rbx,rdi
+    cmovb rdi,rbx
+    call kv_map
+    add rsi,rdi
+    sub rbx,rdi
+    jnz .small
+    pop rbx
+    ret
+.record:
     mov ecx,[kv_count]
     mov [kv_handles+rcx*4],edx
     inc dword [kv_count]
