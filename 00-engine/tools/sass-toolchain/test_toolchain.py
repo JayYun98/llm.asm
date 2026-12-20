@@ -103,8 +103,26 @@ class CodecTests(unittest.TestCase):
             dis = subprocess.check_output([sys.executable, "-B", cli, "dis", out], text=True)
             self.assertEqual(assemble(dis), out.read_bytes())
 
+    def test_register_shift_and_shuffle(self):
+        # nvdisasm -b SM86 -raw: both selectors are GPRs, not immediates.
+        cases = [
+            ("SHFL.IDX PT, R16, R24, R32, 0x1f | wr=2 stall=2",
+             0x000ea400000e000000001f2018107589, ("SM70", "SM86", "SM89")),
+            ("SHF.R.U32.HI R27, RZ, R6, R27 | stall=6",
+             0x000fec000001161b00000006ff1b7219, ("SM86", "SM89")),
+        ]
+        for op, value, targets in cases:
+            raw = value.to_bytes(16, "little")
+            for arch in targets:
+                with self.subTest(arch=arch, op=op):
+                    self.assertEqual(assemble(op, arch=arch), raw)
+                    text = next(instructions(raw, arch=arch)).text(arch)
+                    self.assertEqual(assemble(text, arch=arch), raw)
+        with self.assertRaises(ValueError):
+            assemble(cases[1][0], arch="SM70")
+
     def test_volta_sm70_extended_forms(self):
-        # Round-trip all 40 extended SM70-only forms and verify SM86/SM89 gating.
+        # Round-trip the extended SM70-only forms and verify SM86/SM89 gating.
         ops = [
             "BAR.SYNC.DEFER_BLOCKING 0x0 | stall=6",
             "LDG.E.128.CONSTANT.GPU R16, [R24+0x40] | wr=0 stall=4",
@@ -131,7 +149,6 @@ class CodecTests(unittest.TestCase):
             "IADD3.X R16, R24, R32, R40, P2, !PT | stall=1",
             "IADD3.X R16, R24, 0x35, R40, P2, !PT | stall=1",
             "ISETP.LT.U32.AND P1, PT, R24, R32, P2 | stall=1",
-            "SHFL.IDX PT, R16, R24, R32, 0x1f | wr=2 stall=2",
             "PRMT R16, R24, R32, R40 | stall=1",
             "I2F.F64.U32 R16, R32 | wr=0 stall=1",
             "DMUL R16, R24, R32 | wr=0 stall=1",
@@ -140,7 +157,7 @@ class CodecTests(unittest.TestCase):
             "DFMA R16, R24, R32, R40 | wr=0 stall=1",
             "F2F.F32.F64 R16, R32 | wr=0 stall=1",
         ]
-        self.assertEqual(len(ops), 40)
+        self.assertEqual(len(ops), 39)
         code = assemble("\n".join(ops), arch="SM70")
         text = "\n".join(i.text("SM70") for i in instructions(code, arch="SM70"))
         self.assertEqual(assemble(text, arch="SM70"), code)

@@ -134,6 +134,7 @@ for name, opcode in [("IMAD.U32", 0x224), ("IMAD.WIDE.U32", 0x225)]:
 
 form("LOP3.LUT", 0x0212, 0x78e0000, "{D}, {A}, {B}, {C}, {L}, !PT")
 form("LOP3.LUT", 0x0812, 0x78e0000, "{D}, {A}, {I}, {C}, {L}, !PT")
+form("SHF.R.U32.HI", 0x0219, 0x11600, "{D}, {A}, {B}, {C}", arches=SM8X)
 form("SHF.R.U32.HI", 0x0819, 0x11600, "{D}, {A}, {N}, {C}")
 form("SHF.R.U32", 0x0819, 0x1600, "{D}, {A}, {N}, {C}")
 form("SHF.L.U32", 0x0219, 0x600, "{D}, {A}, {B}, {C}")
@@ -189,6 +190,7 @@ for half, lo in enumerate([0x20000000ff000230, 0x30000000ff000230]):
     form("HADD2.F32", lo, 0x4100, "{D}, -RZ, {B}" + f".H{half}_H{half}", arches=SM8X)
 for name, mode in [("BFLY", 3 << 58), ("IDX", 0)]:
     form("SHFL." + name, mode | 0x1f0000000f89, 0xe0000, "PT, {D}, {A}, {J}, 0x1f")
+form("SHFL.IDX", 0x1f0000000589, 0x000e0000, "PT, {D}, {A}, {B}, 0x1f")
 
 for suffix, size in [(".U8",0), (".S8",1), (".U16",2), ("",4), (".64",5), (".128",6)]:
     form("LDG.E" + suffix, 0x3f00000981, 0xc1e1100 | size << 9, "{D}, [{A}.64+{O}]", arches=SM8X)
@@ -266,7 +268,6 @@ form("IADD3", 0x0810, 0x07ffe800, "{D}, {A}, {I}, -{C}", arches=("SM70",))
 form("IADD3.X", 0x0210, 0x007fe400, "{D}, {A}, {B}, {C}, {Q}, !PT", arches=("SM70",))
 form("IADD3.X", 0x0810, 0x007fe400, "{D}, {A}, {I}, {C}, {Q}, !PT", arches=("SM70",))
 form("ISETP.LT.U32.AND", 0x020c, 0x00701070, "{P}, PT, {A}, {B}, {Q}", arches=("SM70",))
-form("SHFL.IDX", 0x1f0000000589, 0x000e0000, "PT, {D}, {A}, {B}, 0x1f", arches=("SM70",))
 form("PRMT", 0x0216, 0, "{D}, {A}, {B}, {C}", arches=("SM70",))
 form("I2F.F64.U32", 0x0312, 0x00201800, "{D}, {B}", arches=("SM70",))
 form("DMUL", 0x0228, 0x00000000, "{D}, {A}, {B}", arches=("SM70",))
