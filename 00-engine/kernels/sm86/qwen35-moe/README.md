@@ -62,6 +62,31 @@ The process retains up to 128 KiB of raw prompt data. Use one process per
 trust boundary. Run `python3 -B tests/test_serve_replay.py` without a GPU
 to compare prefill IDs, encoder calls and reply bytes with the default path.
 
+## Adaptive tree verification
+
+`tests/tree_budget.py` controls one greedy request. Call
+`generate(query, prompt, count, propose, budget=15, backoff=4, eos=())`.
+`propose(context, depth)` returns ranked continuations after the known root,
+which is the last ID of `context`. Return an empty list to skip a proposal.
+
+Set the budget to 1–15 distinct nodes per probe, including the root.
+The controller confirms the selected path with serial decode before returning IDs.
+After two wins at the same rank it tries that path directly. Two consecutive
+misses trigger 2–64 greedy steps, limited by the remaining output. The next
+probe tries one successor. A hit restores the budget. Rounds with no proposed
+successor give no feedback.
+
+Run `python3 -B tests/test_tree_budget.py` with Python alone. The test supplies
+the `query(opcode, ids[, parents])` callback. It returns raw reply words:
+1 starts a prompt and returns the root, 3 commits IDs, 4 probes greedily,
+and 5 scores a tree with signed parent indices. Operations 3, 4 and 5 return one
+winner per input. Operation 6 stops at the first wrong edge and returns
+the consumed length and the next winner.
+
+To check a compatible worker, append `--worker` and its command line to
+the test command. This optional replay uses 24 of the target's own greedy
+IDs and forces two misses. It does not measure proposal quality.
+
 ## Optional SM120 DeltaNet tails
 
 Build with `make BUILD=build/wy-tail SASS_DEFINES="-DSASS_SM120 -DWY_MASK_TAIL"`
