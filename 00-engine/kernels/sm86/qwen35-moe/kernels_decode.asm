@@ -3057,7 +3057,7 @@ QK_NORM_ROPE_KV k_qk_norm_rope_kv_half, 2
     S_F16_TO_F32_H0     %1, %1, CTRL_ALU(6)
 %endmacro
 
-%macro ATTN_GATE_DECODE 3-4 0
+%macro ATTN_GATE_DECODE 3-5 0, 0
 KERNEL %1
     S_S2R               R0, SR_TID_X, CTRL_WR(0, 1)
     S_S2R               R2, SR_CTAID_X, CTRL_WR(1, 1)   ; q_h
@@ -3111,7 +3111,18 @@ KERNEL %1
 %%sh_done:
 
     ; max_t = start_pos + b (wait bar 3 = mask 8)
+%if %5
+    ; Each row has a depth followed by its physical KV indices, root
+    ; through self. Traverse logical positions in solo reduction order.
+    S_MOV_C0            R48, 0x1a0, CTRL_ALU(1)
+    S_MOV_C0            R49, 0x1a4, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R48, R3, 64, R48, CTRL_ALU(6)
+    S_LDG_E             R52, R48, 0, CTRL_WR(2, 1)
+    S_MOV_R             R50, R9, CTRL_WAIT(8, 4)
+    S_IADD3_R           R9, R50, R52, RZ, CTRL_WAIT(4, 6)
+%else
     S_IADD3_R           R9, R9, R3, RZ, CTRL_WAIT(8, 6)
+%endif
     ; kv_tok_bytes = nkv * hdim * 4, kv_step_bytes = 4 * kv_tok_bytes
     S_IMAD_I            R10, R10, (%2 * %3), RZ, CTRL_ALU(6)
     S_SHL_I             R14, R10, 2, CTRL_ALU(1)
@@ -3137,11 +3148,29 @@ KERNEL %1
     S_IMAD_I            R18, R18, %2, RZ, CTRL_ALU(6)
     S_IMAD_I            R18, R0, 4, R18, CTRL_ALU(6)
     S_SHL_I             R18, R18, (%3 / 2), CTRL_ALU(6)
+%if %5
+    S_MOV_R             R51, R18, CTRL_ALU(1)
+%endif
     S_IMAD_R            R18, R8, R10, R18, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R4, R18, 1, R4, CTRL_ALU(1)
     S_IMAD_WIDE_U32_I   R6, R18, 1, R6, CTRL_ALU(6)
 
 %%kv_lp:
+%if %5
+    S_ISETP_U32_R       CMP_LT, P0, R8, R50, CTRL_YLD(13)
+    S_BRA               %%linear, PRED_P0, CTRL_ALU(5)
+    S_IMAD_I            R54, R50, -1, R8, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R52, R54, 4, R48, CTRL_ALU(6)
+    S_LDG_E             R54, R52, 4, CTRL_WR(5, 1)
+    S_MOV_C0            R4, 0x168, CTRL_ALU(1)
+    S_MOV_C0            R5, 0x16c, CTRL_ALU(1)
+    S_MOV_C0            R6, 0x170, CTRL_ALU(1)
+    S_MOV_C0            R7, 0x174, CTRL_ALU(4)
+    S_IMAD_R            R54, R54, R10, R51, CTRL_WAIT(32, 6)
+    S_IMAD_WIDE_U32_I   R4, R54, 1, R4, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I   R6, R54, 1, R6, CTRL_ALU(6)
+%%linear:
+%endif
     KV_LOAD4            R16, R4, 0, CTRL_WR_RD_WAIT(1, 0, 0, 1), %3
 %if %2 == 256
     KV_LOAD4            R20, R4, 512, CTRL_WR_RD_WAIT(1, 0, 0, 1), %3
@@ -3369,6 +3398,10 @@ KERNEL %1
 %endif
 %endmacro
 
+%ifdef Q4_TREE_ATTN
+ATTN_GATE_DECODE k_attn_q4_tree, 256, 4, 0, 1
+ATTN_GATE_DECODE k_attn_q4_tree_half, 256, 2, 0, 1
+%endif
 ATTN_GATE_DECODE k_attn_gate_128, 128, 4
 ATTN_GATE_DECODE k_attn_gate_256, 256, 4
 ATTN_GATE_DECODE k_attn_gate_128_half, 128, 2

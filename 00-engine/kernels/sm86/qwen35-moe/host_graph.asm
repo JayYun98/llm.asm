@@ -696,6 +696,11 @@ STATE_SEQ_ALIGN equ 256             ; suggested --max-seq is a multiple of this
 ;   >= 2 * attention layers * bytes per position * max_seq
 ; The process exits through fatal, which releases the probe allocations.
 fail_state:
+%ifdef Q4_TREE_ATTN
+    ; The sequence hint uses stdout, reserved for ID frames in worker mode.
+    cmp byte [tree_mode],0
+    jne fail_gpu
+%endif
     xor ebx,ebx                     ; attention layers in total
     xor r13d,r13d                   ; attention layers already allocated (index < r12)
     xor r15d,r15d                   ; DeltaNet state bytes still needed (index >= r12)
@@ -3740,6 +3745,10 @@ precompute_rope_cache:
 
 compute_rope_angles:
     push rbx
+%ifdef Q4_TREE_ATTN
+    cmp byte [tree_live],0
+    jne .live_rope
+%endif
     mov rax,[position]
     mov rcx,[batch]
     lea rdx,[rax+rcx]
@@ -3757,11 +3766,43 @@ compute_rope_angles:
     ret
 .live_rope:
     xor ebx,ebx
+%ifdef Q4_TREE_ATTN
+    xor r10d,r10d
+%endif
     lea rdi,[rope_host]
     lea r9,[rope_freq]
 .angle_token:
     mov rax,[position]
+%ifdef Q4_TREE_ATTN
+    cmp byte [tree_live],0
+    je .serial_pos
+    mov rcx,rbx
+    shl rcx,6
+    mov ecx,[tree_paths+rcx]
+    ; Parents precede children, so new depths arrive in order. Keep
+    ; the first host row for siblings even past the fixed RoPE cache.
+    cmp rcx,r10
+    jb .repeat_depth
+    mov [tree_rope_rows+rcx*8],rdi
+    inc r10d
+    add rax,rcx
+    cmp rax,ROPE_CACHE_N
+    jae .pos
+    imul rax,[rope_dim]
+    lea rsi,[rope_cache+rax*4]
+    jmp .copy_row
+.repeat_depth:
+    mov rsi,[tree_rope_rows+rcx*8]
+.copy_row:
+    mov rcx,[rope_dim]
+    rep movsd
+    jmp .next_angle
+.serial_pos:
+%endif
     add rax,rbx
+%ifdef Q4_TREE_ATTN
+.pos:
+%endif
     cvtsi2ss xmm0,rax
     xor ecx,ecx
     mov rdx,[rope_dim]
@@ -3779,6 +3820,9 @@ compute_rope_angles:
     cmp rcx,rdx
     jb .angle_pair
     lea rdi,[rdi+rdx*8]
+%ifdef Q4_TREE_ATTN
+.next_angle:
+%endif
     inc rbx
     cmp rbx,[batch]
     jb .angle_token
@@ -4029,6 +4073,16 @@ emit_forward_layers:
     lea r13,[layers]
     lea r14,[state_ptrs]
 .layer:
+%ifdef Q4_TREE_ATTN
+    ; Repeated per-edge kernels can exceed the dynamic pool. Fence between
+    ; layers with room left for a full 15-row Qwen4 layer.
+    cmp byte [tree_live],0
+    je .space
+    cmp qword [pending],3072
+    jb .space
+    call flush_graph
+.space:
+%endif
     call emit_one_layer
     inc r12
     add r13,320
@@ -4923,6 +4977,18 @@ emit_one_layer:
     movss xmm1,[one]
     divss xmm1,xmm0
     movss [args+0x3c],xmm1
+%ifdef Q4_TREE_ATTN
+    cmp byte [tree_live],0
+    je .linear
+    ARG64_AT 0x40,[tree_path_va]
+    mov eax,[batch]
+    mov [grid_y],eax
+    mov dword [grid_z],1
+    mov edi,k_attn_q4_tree
+    mov eax,k_attn_q4_tree_half
+    jmp .fa_launch_attn
+.linear:
+%endif
     cmp qword [hdim],256
     jne .fa_attn_dec
     cmp qword [batch],16

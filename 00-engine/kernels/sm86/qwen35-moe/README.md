@@ -144,6 +144,43 @@ consuming NEXT through END each time. Check the second READY for a full hit
 and compare every TOKEN frame with a stock cold run using identical MTP,
 context and prefill options.
 
+## Qwen4 packed tree verification
+
+Build the single-GPU worker with `make BUILD=build/tree SASS_DEFINES=-DQ4_TREE_ATTN`.
+Run `make test-tree` for the CPU fixture, RoPE comparison and SM86 emulator tests
+(Python and NumPy). To compare three packed batches with greedy decode on one GPU:
+
+```sh
+timeout 120s python3 -Bu tests/test_tree_worker.py ./build/tree/qwen35 --gpu 0 --model "$MODEL" --ple "$PLE"
+```
+
+Start `build/tree/qwen35 -m "$MODEL" --ple-gguf "$PLE" --gpu 0 --tree-worker`.
+This mode disables MTP and requires greedy Qwen4 with 256-wide attention heads.
+Send little-endian u32 words `opcode, count, ids[count]` on stdin. Read u32
+replies on stdout. Close stdin between frames to exit. Invalid frames are fatal.
+
+| Opcode | Input | Reply |
+| --- | --- | --- |
+| 1 | Replace the checkpoint with a nonempty prompt | Next ID |
+| 2 | Probe a path | Next ID after each input |
+| 3 | Commit a path to the checkpoint | Next ID after each input |
+| 4 | Probe greedily from the first ID, pad the rest with zeros | One ID per step |
+| 5 | Probe 1 to 15 nodes, then supply one signed i32 parent per node | Next ID per node |
+| 6 | Confirm a path starting with the known winner, stop before the first mismatch | Consumed count and next ID |
+
+Only opcodes 1 and 3 change the checkpoint. Other requests start there.
+After the prompt, limit each frame to 64 IDs. The checkpoint and the entire
+frame must fit `--max-seq`. Parent `-1` starts at the checkpoint. Other parents
+must index earlier nodes, starting at zero. Each node attends to the prompt,
+its ancestors and itself. RoPE uses depth, so siblings share a row.
+
+Packed arithmetic can round differently from solo decode. Confirm the selected
+path with opcode 6 before accepting tokens. Commit only the confirmed prefix
+and any target correction. A matching serial probe can be reused on commit.
+The worker requires the resident checkpoint described above, a 4 KiB path
+buffer and, for nonadjacent parent edges, up to
+`15 * max(conv_bytes + ssm_bytes, 36 * hc_dim)` extra VRAM bytes before rounding.
+
 ## Demand-backed KV planes
 
 Build with `SASS_DEFINES=-DPAGED_KV` and run with `--no-mtp`. Reserve the

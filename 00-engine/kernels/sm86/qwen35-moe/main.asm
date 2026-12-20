@@ -33,6 +33,10 @@ extern k_shared_gu_q8_dp4a
 extern k_router_rank256,k_router_gemv2048
 extern k_gemv_q8_dp4a,k_norm_quant256
 extern k_qk_norm_rope_kv_half,k_attn_gate_128_half,k_attn_gate_256_half,k_attn_gate_256_prefill_half
+%ifdef Q4_TREE_ATTN
+extern write_cstr
+extern k_attn_q4_tree,k_attn_q4_tree_half
+%endif
 extern k_qk_norm_rope_kv,k_attn_gate_128,k_attn_gate_256
 extern k_argmax_fast_p1,k_argmax_fast_p2,k_vec_add_128,k_moe_router_topk_256
 extern k_gemm_imma_16x16_sk4_q8_0
@@ -144,6 +148,9 @@ extern k_moe_down_q5k_q8_shared_2w_ef
 %endif
 section .rodata
 usage: db 'qwen35 -m MODEL --gpu N [-p TEXT | --chat | --token ID | --input-ids FILE] [-n COUNT]',10
+%ifdef Q4_TREE_ATTN
+    db '  [--tree-worker (Qwen4 greedy ID protocol on stdin/stdout)]',10
+%endif
     db '  [--raw] [--no-think] [--tokens] [--max-seq N] [--kv-fp16 | --kv-fp32]',10
     db '  [--prefill-chunk N] [--prefill-imma | --prefill-hmma] [--no-kq-gemm]',10
     db '  [--temp T] [--top-k K] [--top-p P] [--seed N] [--repeat-penalty R]',10
@@ -162,6 +169,9 @@ m_opt: db '-m',0
 model_opt: db '--model',0
 ple_gguf_opt: db '--ple-gguf',0
 no_mtp_opt: db '--no-mtp',0
+%ifdef Q4_TREE_ATTN
+tree_opt: db '--tree-worker',0
+%endif
 serve_abi_opt: db '--serve-abi',0
 gpu_opt: db '--gpu',0
 inspect_opt: db '--inspect',0
@@ -193,6 +203,9 @@ use_imma: resb 1
 first_id: resd 1
 token_mode: resb 1
 serve_abi_mode: resb 1
+%ifdef Q4_TREE_ATTN
+tree_mode: resb 1
+%endif
 gen_count: resq 1
 section .text
 global _start
@@ -233,6 +246,9 @@ _start:
     OPTION model_opt,.model
     OPTION ple_gguf_opt,.ple_gguf
     OPTION no_mtp_opt,.no_mtp
+%ifdef Q4_TREE_ATTN
+    OPTION tree_opt,.tree
+%endif
     OPTION serve_abi_opt,.serve_abi
     OPTION gpu_opt,.gpu
     OPTION inspect_opt,.inspect
@@ -361,6 +377,10 @@ _start:
     call next_option
     mov [ple_path],rdi
     jmp .options
+%ifdef Q4_TREE_ATTN
+.tree:
+    mov byte [tree_mode],1
+%endif
 .no_mtp:
     mov byte [mtp_disabled],1
     jmp .options
@@ -379,6 +399,26 @@ _start:
     mov byte [inspect],2
     jmp .options
 .run:
+%ifdef Q4_TREE_ATTN
+    cmp byte [tree_mode],0
+    je .model_ready
+    mov al,[serve_abi_mode]
+    or al,[inspect]
+    or al,[encode_mode]
+    or al,[chat_mode]
+    or al,[bench_mode]
+    or al,[dump_mode]
+    or al,[token_mode]
+    or al,[show_ids]
+    jnz usage_error
+    cmp qword [ids_file],0
+    jne usage_error
+    cmp qword [prompt_text],prompt_default
+    jne usage_error
+    cmp dword [temperature],0
+    jne usage_error
+.model_ready:
+%endif
     mov rdi,[model_path]
     test rdi,rdi
     jz usage_error
@@ -430,6 +470,10 @@ _start:
     call init_resident_top2
 %endif
     call graph_alloc
+%ifdef Q4_TREE_ATTN
+    cmp byte [tree_mode],0
+    jne tree_loop
+%endif
     cmp byte [dump_mode],1
     je dump_logits
     cmp byte [bench_mode],1
@@ -496,7 +540,20 @@ number_limited:
 usage_error:
     lea rdi,[usage]
 fatal:
+%ifdef Q4_TREE_ATTN
+    ; Never return a diagnostic as binary token IDs.
+    cmp byte [tree_mode],0
+    je .stdout
+    mov rsi,rdi
+    mov edi,2
+    call write_cstr
+    jmp .exit
+.stdout:
+%endif
     call sys_write_str
+%ifdef Q4_TREE_ATTN
+.exit:
+%endif
 %ifdef PAGED_KV
     call kv_release
 %endif
@@ -510,3 +567,10 @@ fatal:
 %include "host_chat.asm"
 %include "host_sampling.asm"
 %include "serve_abi.inc"
+%ifdef Q4_TREE_ATTN
+%ifndef SERVE_PREFIX
+%include "serve_prefix.inc"
+%endif
+%include "tree_worker.inc"
+%include "host_tree.inc"
+%endif

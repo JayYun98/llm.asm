@@ -116,3 +116,19 @@ test-resident-top2:
 	$(MAKE) BUILD=$(top2_dir) SASS_DEFINES=-DRESIDENT_TOP2 verify
 	nm -n $(top2_dir)/kernels.o > $(top2_dir)/syms
 	python3 -B tests/test_resident_top2.py $(top2_dir)
+
+.PHONY: test-tree
+test-tree:
+	$(MAKE) BUILD=$(BUILD)/tree SASS_DEFINES=-DQ4_TREE_ATTN all $(BUILD)/tree/tree-fixture $(BUILD)/tree/check-tree-rope
+	$(BUILD)/tree/check-tree-rope
+	python3 -B tests/test_tree_worker.py $(BUILD)/tree/tree-fixture --engine $(BUILD)/tree/qwen35
+	python3 -B tests/test_tree_attention.py $(BUILD)/tree/kernels.o
+
+$(BUILD)/tree-fixture: tests/tree_fixture.asm tree_worker.inc tree_paths.inc host_tree.inc $(BUILD)/sass.flags \
+                       ../../../runtime/http-server/engine_abi.inc ../../../runtime/http-server/engine_abi_io.inc | $(BUILD)
+	$(ASM) -o $@.o $<
+	ld -static -nostdlib -z noexecstack -o $@ $@.o
+
+$(BUILD)/check-tree-rope: tests/check_tree_rope.asm $(OBJS)
+	$(ASM) -o $@.o $<
+	ld -static -nostdlib -z noexecstack -e check_tree_rope -o $@ $@.o $(filter-out $(BUILD)/main.o,$(OBJS))
