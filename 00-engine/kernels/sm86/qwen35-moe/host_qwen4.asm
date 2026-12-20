@@ -955,6 +955,62 @@ emit_hc_write:
 emit_ple_block:
     cmp qword [ple_table_base],0
     je .skip
+%ifdef Q4_WIDE_PLE
+    ; MTP verification uses the scalar decode reduction order. Ordinary
+    ; prefill can choose different GEMV/GEMM paths even for short chunks.
+    cmp byte [mtp_verify_snap],0
+    je .scalar
+    cmp qword [dim],2048
+    jne .scalar
+    cmp qword [hc_dim],8192
+    jne .scalar
+    cmp qword [batch],2
+    jne .scalar
+%macro PLE_MATRIX 2
+    mov rdx,[%1]
+    cmp dword [rdx+tensor.type],30
+    jne .scalar
+    cmp dword [rdx+tensor.k],2048
+    jne .scalar
+    cmp dword [rdx+tensor.n],%2
+    jne .scalar
+    cmp qword [rdx+tensor.row],4096
+    jne .scalar
+%endmacro
+    PLE_MATRIX ple_key_t,8192
+    PLE_MATRIX ple_val_t,2048
+%unmacro PLE_MATRIX 2
+
+    extern k_q4_ple_bf16, k_q4_ple_gate
+    WEIGHT_VA 0x00,[ple_key_t]
+    WEIGHT_VA 0x08,[ple_val_t]
+    ARG64_AT 0x10,[s_ple_key]
+    ARG64_AT 0x18,[s_ple_val]
+    ARG64_AT 0x20,[s_ple_emb]
+    ARG32_AT 0x28,[batch]
+    mov ecx,[batch]
+    add ecx,3
+    shr ecx,2
+    mov [grid_y],ecx
+    mov dword [grid_z],1
+    OP_EX k_q4_ple_bf16,2560,128,34,1024
+
+    ARG64_AT 0x00,[s_ple_key]
+    ARG64_AT 0x08,[sR]
+    ARG64_AT 0x10,[s_ple_val]
+    WEIGHT_VA 0x18,[ple_nk_t]
+    WEIGHT_VA 0x20,[ple_nq_t]
+    WEIGHT_VA 0x28,[ple_nc_t]
+    ARG64_AT 0x30,[s_ple_gated]
+    ARG64_AT 0x38,[s_ple_norm]
+    ARG32_AT 0x40,[epsilon]
+    ARG32_AT 0x44,[q4_inv_sqrt_dim]
+    mov eax,[batch]
+    mov [grid_y],eax
+    OP_EX k_q4_ple_gate,4,256,50,1024
+    jmp .conv
+.scalar:
+%endif
     ; 1. s_ple_key = ple_key @ s_ple_emb (BF16, 2048 -> 8192)
     mov rdi,[ple_key_t]
     mov rsi,[s_ple_emb]
@@ -1003,6 +1059,9 @@ emit_ple_block:
     mov rdx,[s_ple_norm]
     call emit_hc_norm4
 
+%ifdef Q4_WIDE_PLE
+.conv:
+%endif
     ; 7. sR += s_ple_gated + silu(dilated_conv(s_ple_hist, s_ple_norm, ple_conv1d)) & shift hist
     cmp byte [mtp_verify_snap],0
     jne .ple_snap_loop

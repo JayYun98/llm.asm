@@ -441,45 +441,10 @@ KERNEL k_ple_gate_bcast
     S_BRA               .pg_dot_lp, PRED_PT, CTRL_ALU(5)
 
 .pg_reduce:
-    %assign _d 16
-    %rep 5
-        S_SHFL_BFLY     R14, R13, _d, CTRL_WR(0, 4)
-        S_FADD_R        R13, R13, R14, CTRL_WAIT(1, 6)
-        %assign _d (_d >> 1)
-    %endrep
-
-    S_ISETP_U32_I       CMP_EQ, P0, R2, 0, CTRL_YLD(13)
-    S_SHL_I             R14, R3, 2, CTRL_ALU(6)
-    S_STS               R14, 0, R13, CTRL_RD(RB120(5), 4), PRED_P0
-    S_BAR_SYNC          CTRL_WAIT(WB120(32), 6)         ; SM120: STS read R13/R14 (3.7)
-
-    S_LDS_128           R32, RZ, 0, CTRL_WR(0, 4)
-    S_FADD_R            R13, R32, R33, CTRL_WAIT(1, 1)
-    S_FADD_R            R14, R34, R35, CTRL_ALU(4)
-    S_LDS_128           R32, RZ, 16, CTRL_WR(0, 1)
-    S_FADD_R            R13, R13, R14, CTRL_ALU(4)
-    S_FADD_R            R14, R32, R33, CTRL_WAIT(1, 1)
-    S_FADD_R            R15, R34, R35, CTRL_ALU(4)
-    S_FADD_R            R14, R14, R15, CTRL_ALU(4)
-    S_FADD_R            R13, R13, R14, CTRL_ALU(4)      ; dot
+%include "stream_sum.inc"
     S_FMUL_R            R13, R13, R11, CTRL_ALU(6)      ; s = dot * inv_sqrt_dim
 
-    ; signed sqrt: mag = sqrt(max(|s|, 1e-6)), restore sign (0 if |s| == 0)
-    S_LOP3_I            R26, R13, 0x80000000, LOP3_AND, CTRL_ALU(1) ; sign_bit
-    S_LOP3_I            R27, R13, 0x7fffffff, LOP3_AND, CTRL_ALU(6) ; abs_s
-    S_ISETP_U32_I       CMP_EQ, P2, R27, 0, CTRL_ALU(1)
-    S_MOV_I             R28, 0x358637bd, CTRL_ALU(5)   ; 1e-6f: FMNMX reads R28 five cycles after MOV
-    S_FMAX_R            R28, R27, R28, CTRL_ALU(6)      ; clamped = max(|s|, 1e-6)
-    S_MUFU              MUFU_RSQ, R29, R28, CTRL_WR(0, 4)
-    S_FMUL_R            R28, R28, R29, CTRL_WAIT(1, 6)  ; sqrt(clamped)
-    S_LOP3_R            R28, R28, R26, LOP3_OR, CTRL_ALU(6) ; apply sign
-    S_SEL_R             R28, RZ, R28, P2, CTRL_ALU(6)   ; 0 if s == 0
-
-    ; g = sigmoid(R28)
-    S_FMUL_I            R28, R28, F32_NEG_LOG2E, CTRL_ALU(6)
-    S_MUFU              MUFU_EX2, R28, R28, CTRL_WR(0, 4)
-    S_FADD_I            R28, R28, F32_ONE, CTRL_WAIT(1, 6)
-    S_MUFU              MUFU_RCP, R28, R28, CTRL_WR(0, 4)
+%include "ple_sigmoid.inc"
 
     ; gated[stream_idx, d] = val[b, d] * g
     S_SHL_I             R15, R0, 2, CTRL_WAIT(1, 6)
@@ -498,6 +463,13 @@ KERNEL k_ple_gate_bcast
     S_BRA               .pg_wr_lp, PRED_PT, CTRL_ALU(5)
 .pg_done:
     FINISH
+
+%ifdef Q4_WIDE_PLE
+%ifdef SASS_SM120
+    %error "Q4_WIDE_PLE requires SM86"
+%endif
+%include "ple_rows.inc"
+%endif
 
 ; ============================================================================
 ; 7. k_ple_conv_add

@@ -119,6 +119,12 @@ make SASS_DEFINES=-DSASS_SM120 test-mtp MODEL="$QWEN4" PLE="$PLE" GPU=1
 Add `--check-repeat` to `tests/test_long_prefill.py` to require bit-identical logits
 across three fresh runs with the default chunk before comparing chunk sizes.
 
+For Qwen4-35B-A3B on SM86, `make SASS_DEFINES=-DQ4_WIDE_PLE`
+batches the two BF16 PLE projections and fuses the gate with normalization
+during two-row MTP verification. Ordinary prefill keeps its own arithmetic,
+even for two rows. Run `make test-ple-rows` to compare projection, gate and
+convolution inputs against the per-row path on CPU.
+
 ## Qwen4 resident prompt checkpoint
 
 Build with `make BUILD=build/prefix SASS_DEFINES=-DSERVE_PREFIX` and launch
