@@ -66,6 +66,7 @@ test-emu:
 ifeq ($(findstring -DSASS_SM120,$(SASS_DEFINES)),)
 	$(MAKE) $(BUILD)/kernels.o
 	python3 -B tests/test_stream_k_tail.py $(BUILD)/kernels.o
+	python3 -B tests/check_warp_router.py $(BUILD)/kernels.o
 	$(MAKE) test-ple-rows
 endif
 

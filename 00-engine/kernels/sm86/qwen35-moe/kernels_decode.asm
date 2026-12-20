@@ -3673,3 +3673,104 @@ KERNEL k_moe_router_topk_256
     S_STG_E             R8, 0, R20, CTRL_ALU(6)
     FINISH
 
+%ifndef SASS_SM120
+; One SM86 warp per complete Qwen4 256-expert row. The register
+; transpose is implicit: lane L owns experts [8L,8L+8). Rank r stays
+; in lane r until normalization. No shared scores or CTA barriers.
+KERNEL k_q4_moe_warp
+    S_S2R R0, SR_TID_X, CTRL_WR(0, 1)
+    S_S2R R1, SR_CTAID_X, CTRL_WR(1, 1)
+    S_MOV_C0 R4, 0x160, CTRL_ALU(1)
+    S_MOV_C0 R5, 0x164, CTRL_ALU(1)
+    S_MOV_C0 R6, 0x168, CTRL_ALU(1)
+    S_MOV_C0 R7, 0x16c, CTRL_ALU(1)
+    S_MOV_C0 R8, 0x170, CTRL_ALU(1)
+    S_MOV_C0 R9, 0x174, CTRL_ALU(1)
+    S_MOV_C0 R10, 0x180, CTRL_ALU(1)
+    S_MOV_I R3, 0, CTRL_ALU(1)
+    S_MOV_I R27, F32_ZERO, CTRL_ALU(1)
+    S_SHL_I R2, R0, 3, CTRL_WAIT(3, 6)
+    S_IMAD_I R11, R1, 256, R2, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I R4, R11, 4, R4, CTRL_ALU(6)
+    S_LDG_E_128 R12, R4, 0, CTRL_WR(0, 1)
+    S_LDG_E_128 R16, R4, 16, CTRL_WR(0, 4)
+    S_NOP CTRL_WAIT(1, 1)
+.rank:
+    S_FMAX_R R20, R12, R13, CTRL_ALU(1)
+    S_FMAX_R R21, R14, R15, CTRL_ALU(1)
+    S_FMAX_R R22, R16, R17, CTRL_ALU(1)
+    S_FMAX_R R23, R18, R19, CTRL_ALU(5)
+    S_FMAX_R R20, R20, R21, CTRL_ALU(1)
+    S_FMAX_R R22, R22, R23, CTRL_ALU(6)
+    S_FMAX_R R20, R20, R22, CTRL_ALU(6)
+    %assign _d 16
+    %rep 5
+        S_SHFL_BFLY R25, R20, _d, CTRL_WR(0, 4)
+        S_FMAX_R R20, R20, R25, CTRL_WAIT(1, 6)
+        %assign _d _d>>1
+    %endrep
+    ; Descending matches retain the lowest local ID, including +/-0
+    ; ties. Reduce IDs only among lanes owning an equal score.
+    S_MOV_I R24, 256, CTRL_ALU(1)
+    %assign _j 7
+    %rep 2
+        S_FSETP_R CMP_EQ, P0, (12+_j), R20, CTRL_ALU(1)
+        S_FSETP_R CMP_EQ, P1, (11+_j), R20, CTRL_ALU(1)
+        S_FSETP_R CMP_EQ, P2, (10+_j), R20, CTRL_ALU(1)
+        S_FSETP_R CMP_EQ, P3, (9+_j), R20, CTRL_YLD(13)
+        S_IADD3_I R24, R2, _j, RZ, CTRL_ALU(1), PRED_P0
+        S_IADD3_I R24, R2, (_j-1), RZ, CTRL_ALU(1), PRED_P1
+        S_IADD3_I R24, R2, (_j-2), RZ, CTRL_ALU(1), PRED_P2
+        S_IADD3_I R24, R2, (_j-3), RZ, CTRL_ALU(6), PRED_P3
+        %assign _j _j-4
+    %endrep
+    %assign _d 16
+    %rep 5
+        S_SHFL_BFLY R25, R24, _d, CTRL_WR(0, 4)
+        S_IMIN_U32_R R24, R24, R25, CTRL_WAIT(1, 6)
+        %assign _d _d>>1
+    %endrep
+    S_ISETP_U32_R CMP_EQ, P4, R0, R3, CTRL_ALU(1)
+    S_ISETP_U32_I CMP_EQ, P5, R3, 0, CTRL_YLD(13)
+    S_MOV_R R26, R20, CTRL_ALU(1), PRED_P5
+    S_MOV_R R28, R24, CTRL_ALU(1), PRED_P4
+    S_ISUB_R R25, R24, R2, CTRL_ALU(1)
+    S_IADD3_I R3, R3, 1, RZ, CTRL_ALU(6)
+    S_FSUB_R R20, R20, R26, CTRL_ALU(1)
+    S_ISETP_U32_I CMP_EQ, P6, R3, 8, CTRL_ALU(6)
+    S_FMUL_I R20, R20, F32_LOG2E, CTRL_ALU(6)
+    S_MUFU MUFU_EX2, R20, R20, CTRL_WR(0, 4)
+    S_FADD_R R27, R27, R20, CTRL_WAIT(1, 1)
+    S_MOV_R R29, R20, CTRL_ALU(6), PRED_P4
+    S_BRA .emit, PRED_P6, CTRL_ALU(5)
+
+    ; Only one lane has a local index below eight. Leave every other
+    ; tied score eligible for the next round.
+    %assign _j 0
+    %rep 2
+        S_ISETP_U32_I CMP_EQ, P0, R25, _j, CTRL_ALU(1)
+        S_ISETP_U32_I CMP_EQ, P1, R25, (_j+1), CTRL_ALU(1)
+        S_ISETP_U32_I CMP_EQ, P2, R25, (_j+2), CTRL_ALU(1)
+        S_ISETP_U32_I CMP_EQ, P3, R25, (_j+3), CTRL_YLD(13)
+        S_MOV_I (12+_j), F32_NEG_INF, CTRL_ALU(1), PRED_P0
+        S_MOV_I (13+_j), F32_NEG_INF, CTRL_ALU(1), PRED_P1
+        S_MOV_I (14+_j), F32_NEG_INF, CTRL_ALU(1), PRED_P2
+        S_MOV_I (15+_j), F32_NEG_INF, CTRL_ALU(6), PRED_P3
+        %assign _j _j+4
+    %endrep
+    S_BRA .rank, PRED_PT, CTRL_ALU(5)
+.emit:
+    S_ISETP_U32_I CMP_GE, P0, R0, 8, CTRL_YLD(13)
+    S_EXIT PRED_P0, CTRL_ALU(4)
+    S_IMAD_I R11, R1, 8, R0, CTRL_ALU(1)
+    S_MUFU MUFU_RCP, R27, R27, CTRL_WR(0, 5)
+    S_IMAD_WIDE_U32_I R6, R11, 4, R6, CTRL_ALU(1)
+    S_IMAD_WIDE_U32_I R8, R11, 4, R8, CTRL_ALU(1)
+    S_FMUL_R R27, R27, R10, CTRL_WAIT(1, 6)
+    S_FMUL_R R29, R29, R27, CTRL_ALU(6)
+    S_STG_E R6, 0, R28, CTRL_ALU(1)
+    S_STG_E R8, 0, R29, CTRL_ALU(6)
+    FINISH
+    %undef _d
+    %undef _j
+%endif

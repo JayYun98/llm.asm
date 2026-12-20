@@ -5706,6 +5706,21 @@ emit_one_layer:
 .router_plain:
 %endif
 %endif
+%ifndef SASS_SM120
+    ; One aligned row per warp. Other expert counts and layouts use the CTA.
+    extern k_q4_moe_warp
+    cmp byte [is_qwen4],0
+    je .router_cta
+    cmp qword [experts],256
+    jne .router_cta
+    cmp qword [topk],8
+    jne .router_cta
+    test byte [args],15
+    jnz .router_cta
+    OP_EX k_q4_moe_warp,[batch],32,32,1024
+    jmp .moe_gu
+.router_cta:
+%endif
     OP_EX k_moe_router_topk_256,[batch],256,32,1024
     jmp .moe_gu
 .moe_topk_legacy:
