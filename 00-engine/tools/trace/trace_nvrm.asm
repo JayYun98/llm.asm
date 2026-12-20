@@ -25,6 +25,7 @@
 bits 64
 default rel
 global gpu_init, gpu_alloc, gpu_submit_compute, gpu_submit_copy, gpu_wait_u64, gpu_dma_copy
+global gpu_reserve_kv, gpu_commit_kv, gpu_free_kv
 extern gpu_sm_count
 %define ARENA 0x4000000000
 %define ARENA_BYTES (64 << 30)
@@ -67,19 +68,41 @@ gpu_init:
     pop rbx
     ret
 
+; PAGED_KV uses private, 4 KiB-aligned spans. Record one A per span,
+; not an overlapping allocation for every commit: cmp.py identifies a
+; pointer by allocation and offset. The NORESERVE arena already covers it.
+gpu_reserve_kv:
+    xor esi,esi
+    mov edx,4096
+    jmp trace_alloc
+
+; gpu_commit_kv(rdi = bytes, rsi = va) -> rax = va, edx = handle.
+; Backing is implicit. Use the first page number as a nonzero handle.
+gpu_commit_kv:
+    mov rdx,ARENA
+    mov rax,rsi
+    sub rsi,rdx
+    shr rsi,12
+    lea edx,[rsi+1]
+    ret
+
+gpu_free_kv:
+    ret
+
 ; gpu_alloc(rdi = size, esi = flags) -> rax = va, rdx = handle
 gpu_alloc:
+    mov edx,0x1000
+    test esi,1                        ; SYSMEM
+    jnz trace_alloc
+    cmp rdi,8 << 20
+    jb trace_alloc
+    mov edx,2 << 20
+trace_alloc:
     push rbx
+    mov ebx,edx
     mov rax,ARENA_BYTES
     cmp rdi,rax
     ja .full
-    mov rbx,0x1000
-    test esi,1                        ; SYSMEM
-    jnz .pg
-    cmp rdi,8 << 20
-    jb .pg
-    mov rbx,2 << 20
-.pg:
     lea rax,[rbx-1]
     add rdi,rax
     not rax

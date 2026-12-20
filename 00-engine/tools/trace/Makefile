@@ -126,9 +126,23 @@ check-baseline:
 		exit 1; \
 	fi
 
+# Four layers reach the first full-attention layer. Compare every launch
+# including the first submit; the fake GPU does not compute token values.
+.PHONY: test-paged
+test-paged: $(BUILD)/qwen35-0.8b-L4.gguf
+	$(MAKE) -C $(QWEN35) BUILD=build/trace-eager SASS_DEFINES= build/trace-eager/qwen35-trace
+	$(MAKE) -C $(QWEN35) BUILD=build/trace-paged SASS_DEFINES=-DPAGED_KV build/trace-paged/qwen35-trace
+	@set -e; for mode in eager paged; do \
+		d=$(BUILD)/kv-$$mode; mkdir -p $$d; \
+		cp $(QWEN35)/build/trace-$$mode/qwen35-trace $$d/engine; \
+		(cd $$d && ./engine -m ../qwen35-0.8b-L4.gguf $(qwen35_args) --no-mtp --max-seq 4096 -p "$(SHORT)"); \
+	done
+	python3 -B cmp.py --all $(BUILD)/kv-eager/engine $(BUILD)/kv-eager/trace.bin \
+		$(BUILD)/kv-paged/engine $(BUILD)/kv-paged/trace.bin
+
 # The same build twice: the same launch stream, byte for byte; cmp.py catches
 # a swapped pointer; the streams match baseline.txt (full models only).
-test:
+test: test-paged
 	$(MAKE) record TAG=run1
 	$(MAKE) record TAG=run2
 	$(MAKE) compare A=run1 B=run2
