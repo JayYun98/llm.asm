@@ -119,15 +119,18 @@ make SASS_DEFINES=-DSASS_SM120 test-mtp MODEL="$QWEN4" PLE="$PLE" GPU=1
 
 Build with `make BUILD=build/prefix SASS_DEFINES=-DSERVE_PREFIX` and launch
 `build/prefix/qwen35 -m "$MODEL" --ple-gguf "$PLE" --gpu 0 --serve-abi`.
-The last successful BEGIN owns one checkpoint. NEXT and CANCEL preserve it.
-READY reports the reused token count. An identical prompt skips prefill;
-an extension reuses the previous prompt only if it ended at a prefill chunk
-boundary. Other inputs take the cold path to preserve reduction order.
+BEGIN retains up to two checkpoints on one token path: the latest prompt
+and its most recently extended chunk-aligned ancestor. READY reports the
+longest reusable token count. An exact match skips prefill. A divergent
+suffix can reuse the ancestor without changing prefill chunk boundaries.
+Returning to the ancestor invalidates its old child before decode can
+overwrite the shared KV rows. NEXT and CANCEL preserve the remaining path.
 
-The checkpoint keeps the original KV rows in place. It requires an extra
+Both endpoints share the original KV rows. Each checkpoint requires an extra
 `nlinear * (conv_bytes + ssm_bytes) + 40 * hc_dim` bytes of VRAM before
 allocator rounding for DeltaNet, PLE history and the final residual.
-Allocation failure disables reuse. The engine still runs the head on a hit.
+The second allocation is lazy: if it fails, only the latest prompt is
+saved. Failure of the first disables reuse. A hit still runs the head.
 Use one process per trust boundary: timings and cached counts reveal reuse.
 
 Run the controller test without a GPU:

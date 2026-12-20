@@ -1,5 +1,7 @@
 ; Run the actual checkpoint controller with a CPU copy backend.
 ; nasm -felf64 -I./ tests/test_serve_prefix.asm -o /tmp/p.o && ld /tmp/p.o -o /tmp/p && /tmp/p
+bits 64
+default rel
 %define QKV 16
 section .data
 is_qwen4: db 1
@@ -11,7 +13,7 @@ ssm_bytes: dq 32
 hc_dim: dq 4
 prefill_limit: dq 4
 abi_prompt_toks: dq 4
-text_ids: dd 11,22,33,44,55,66,77
+text_ids: dd 11,22,33,44,55,66,77,88,99,110
 s_ple_hist: dq ple
 state_ptrs: dq c0,s0,0,0,c2,s2
 section .bss
@@ -39,10 +41,26 @@ ple: resb 144
 head: resb 16
 end_live:
 saved: resb end_live-live
+second: resb end_live-live
+allocations: resd 1
+restored: resd 1
 %include "serve_prefix.inc"
 gpu_alloc:
     cmp rdi,end_live-live
     jne fail
+    inc dword [allocations]
+    cmp dword [allocations],1
+    je .first
+    cmp dword [allocations],2
+    je .oom
+    cmp dword [allocations],3
+    jne fail
+    mov eax,second
+    ret
+.oom:
+    xor eax,eax
+    ret
+.first:
     mov eax,saved
     ret
 emit_vram_copy:
@@ -54,6 +72,8 @@ clear_state:
     mov qword [position],0
     ret
 prefill_ids:
+    movzx eax,byte [c0]
+    mov [restored],eax
     mov eax,[rsi]
     mov [start_id],eax
     add [position],rdx
@@ -63,6 +83,8 @@ prefill_ids:
 .fill:
     mov [live+rcx-1],cl
     loop .fill
+    mov eax,[position]
+    mov [c0],al
     ret
 global _start
 _start:
@@ -98,11 +120,15 @@ _start:
     jne fail
     cmp dword [mtp_q_tail],0
     jne fail
+    cmp byte [c0],4
+    jne fail
     mov ecx,end_live-live
 .check:
     cmp [live+rcx-1],cl
     jne fail
-    loop .check
+    dec ecx
+    cmp ecx,1
+    ja .check
     mov qword [abi_prompt_toks],6
     call prefix_prefill
     cmp dword [abi_ready_pay+4],4
@@ -119,7 +145,59 @@ _start:
     call prefix_prefill
     cmp dword [abi_ready_pay+4],0
     jne fail
+    ; Rebuild an aligned endpoint after a cold miss. The next
+    ; extension can keep both it and the unaligned terminal.
+    mov qword [abi_prompt_toks],4
+    call prefix_prefill
+    mov qword [abi_prompt_toks],6
+    call prefix_prefill
+    cmp dword [abi_ready_pay+4],4
+    jne fail
+    mov byte [c0],0xff
+    mov dword [text_ids+20],88
+    call prefix_prefill
+    cmp dword [abi_ready_pay+4],4
+    jne fail
+    cmp dword [restored],4
+    jne fail
+    cmp dword [start_id],55
+    jne fail
+    call prefix_prefill
+    cmp dword [abi_ready_pay+4],6
+    jne fail
+    mov qword [abi_prompt_toks],4       ; returning to ancestor evicts leaf
+    call prefix_prefill
+    cmp dword [abi_ready_pay+4],4
+    jne fail
+    cmp qword [mtp_pos],3
+    jne fail
     mov byte [mtp_ready],0
+    mov qword [abi_prompt_toks],6
+    call prefix_prefill
+    cmp dword [abi_ready_pay+4],4
+    jne fail
+    mov qword [abi_prompt_toks],8
+    call prefix_prefill
+    cmp dword [abi_ready_pay+4],4
+    jne fail
+    mov qword [abi_prompt_toks],10
+    call prefix_prefill
+    cmp dword [abi_ready_pay+4],8
+    jne fail
+    mov dword [text_ids+32],222
+    call prefix_prefill
+    cmp dword [abi_ready_pay+4],8
+    jne fail
+    cmp dword [restored],8
+    jne fail
+    mov dword [text_ids],111           ; cold miss drops both endpoints
+    call prefix_prefill
+    cmp dword [abi_ready_pay+4],0
+    jne fail
+    mov dword [text_ids],11
+    call prefix_prefill
+    cmp dword [abi_ready_pay+4],0
+    jne fail
     mov qword [prefix_vram],0          ; allocation fallback
     call prefix_prefill
     cmp dword [abi_ready_pay+4],0
