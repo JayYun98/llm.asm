@@ -14,6 +14,10 @@ $(BUILD):
 # Rebuild the objects that depend on SASS_DEFINES (e.g. -DSASS_SM120) when it changes.
 $(BUILD)/sass.flags: FORCE | $(BUILD)
 	@echo '$(SASS_DEFINES)' | cmp -s - $@ || echo '$(SASS_DEFINES)' > $@
+HANDOFF_DEPS := split_worker.inc ../../../baremetal/load/sha256.inc ../../../baremetal/load/sha256_data.inc
+ifneq (,$(findstring -DQ4_HANDOFF,$(SASS_DEFINES)))
+$(BUILD)/main.o: $(HANDOFF_DEPS)
+endif
 $(BUILD)/main.o: main.asm $(BUILD)/sass.flags $(wildcard *.inc) gguf_qwen35.asm $(wildcard host_*.asm) | $(BUILD)
 	$(ASM) -o $@ $<
 $(BUILD)/q8_imma.inc: base_kernels/kernels_prefill_sm86.asm Makefile | $(BUILD)
@@ -124,6 +128,15 @@ ifeq ($(findstring -DSASS_SM120,$(SASS_DEFINES)),)
 	$(MAKE) test-q4-down-pair
 endif
 
+.PHONY: test-handoff
+test-handoff: $(BUILD)/handoff
+	$(MAKE) BUILD=$(BUILD)/split SASS_DEFINES="-DQ4_HANDOFF -DPAGED_KV" all
+	python3 -B tests/test_handoff.py $(BUILD)/handoff $(BUILD)/split/qwen35
+
+$(BUILD)/handoff: tests/split_fixture.asm $(HANDOFF_DEPS) ../../../runtime/http-server/engine_abi.inc ../../../runtime/http-server/engine_abi_io.inc | $(BUILD)
+	$(ASM) -o $@.o $<
+	ld -nostdlib -static -z noexecstack $@.o -o $@
+
 .PHONY: test-gguf-ple
 test-gguf-ple: tests/test_gguf_ple.asm gguf_qwen35.asm | $(BUILD)
 	$(ASM) -o $(BUILD)/gguf-ple.o $<
@@ -141,7 +154,7 @@ test-kv-cover: tests/test_kv_cover.asm kv_cover.inc | $(BUILD)
 	ld -z noexecstack $(BUILD)/kv-cover.o -o $(BUILD)/kv-cover
 	$(BUILD)/kv-cover
 
-test-decode-checks: test-kv-cover test-slot-replay test-slot-prompt
+test-decode-checks: test-kv-cover test-slot-replay test-slot-prompt test-handoff
 	python3 -m py_compile tests/check_d*_decode.py
 
 .PHONY: test-prefill-ref

@@ -152,6 +152,9 @@ usage: db 'qwen35 -m MODEL --gpu N [-p TEXT | --chat | --token ID | --input-ids 
     db '  [--raw] [--no-think] [--tokens] [--max-seq N] [--kv-fp16 | --kv-fp32]',10
     db '  [--prefill-chunk N] [--prefill-imma | --prefill-hmma] [--no-kq-gemm]',10
     db '  [--temp T] [--top-k K] [--top-p P] [--seed N] [--repeat-penalty R]',10
+%ifdef Q4_HANDOFF
+    db '  [--prefill-worker | --decode-worker | --local-worker] --ple-gguf FILE',10
+%endif
     db '  [--inspect | --upload | --tokenize | --detokenize | --dump-logits | --bench]',10,0
 hmma_opt: db '--prefill-hmma',0
 nokq_opt: db '--no-kq-gemm',0
@@ -167,6 +170,12 @@ m_opt: db '-m',0
 model_opt: db '--model',0
 ple_gguf_opt: db '--ple-gguf',0
 no_mtp_opt: db '--no-mtp',0
+%ifdef Q4_HANDOFF
+pd_append_opt: db '--prefill-append',0
+pd_prefill_opt: db '--prefill-worker',0
+pd_decode_opt: db '--decode-worker',0
+pd_local_opt: db '--local-worker',0
+%endif
 serve_abi_opt: db '--serve-abi',0
 gpu_opt: db '--gpu',0
 inspect_opt: db '--inspect',0
@@ -198,6 +207,9 @@ use_imma: resb 1
 first_id: resd 1
 token_mode: resb 1
 serve_abi_mode: resb 1
+%ifdef Q4_HANDOFF
+pd_mode: resb 1
+%endif
 gen_count: resq 1
 section .text
 global _start
@@ -243,6 +255,12 @@ _start:
 %ifdef Q4_HTTP
     OPTION slot_http_opt,.slot_http
 %endif
+%endif
+%ifdef Q4_HANDOFF
+    OPTION pd_append_opt,.pd_append
+    OPTION pd_prefill_opt,.pd_prefill
+    OPTION pd_decode_opt,.pd_decode
+    OPTION pd_local_opt,.pd_local
 %endif
     OPTION serve_abi_opt,.serve_abi
     OPTION gpu_opt,.gpu
@@ -372,6 +390,22 @@ _start:
     call next_option
     mov [ple_path],rdi
     jmp .options
+%ifdef Q4_HANDOFF
+.pd_append:
+    mov byte [pd_append],1
+.pd_prefill:
+    mov al,1
+    jmp .pd_set
+.pd_decode:
+    mov al,2
+    jmp .pd_set
+.pd_local:
+    mov al,3
+.pd_set:
+    cmp byte [pd_mode],0
+    jne usage_error
+    mov [pd_mode],al
+%endif
 .no_mtp:
     mov byte [mtp_disabled],1
     jmp .options
@@ -401,6 +435,31 @@ _start:
     mov byte [inspect],2
     jmp .options
 .run:
+%ifdef Q4_HANDOFF
+    cmp byte [pd_mode],0
+    je .regular
+    mov al,[serve_abi_mode]
+%ifdef Q4_MIXED
+    or al,[slots_on]
+%endif
+    or al,[inspect]
+    or al,[dump_mode]
+    or al,[bench_mode]
+    or al,[chat_mode]
+    or al,[encode_mode]
+    or al,[token_mode]
+    or al,[show_ids]
+    jnz usage_error
+    cmp qword [ids_file],0
+    jne usage_error
+    cmp qword [prompt_text],prompt_default
+    jne usage_error
+    cmp dword [temperature],0
+    jne usage_error
+    cmp qword [ple_path],0
+    je usage_error
+.regular:
+%endif
     mov rdi,[model_path]
     test rdi,rdi
     jz usage_error
@@ -455,6 +514,10 @@ _start:
 %ifdef Q4_MIXED
     cmp byte [slots_on],0
     jne slot_loop
+%endif
+%ifdef Q4_HANDOFF
+    cmp byte [pd_mode],0
+    jne pd_loop
 %endif
     cmp byte [dump_mode],1
     je dump_logits
@@ -522,7 +585,20 @@ number_limited:
 usage_error:
     lea rdi,[usage]
 fatal:
+%ifdef Q4_HANDOFF
+    extern write_cstr
+    cmp byte [pd_mode],0
+    je .regular
+    mov rsi,rdi
+    mov edi,2
+    call write_cstr
+    jmp .cleanup
+.regular:
+%endif
     call sys_write_str
+%ifdef Q4_HANDOFF
+.cleanup:
+%endif
 %ifdef PAGED_KV
     call kv_release
 %endif
@@ -538,4 +614,7 @@ fatal:
 %include "serve_abi.inc"
 %ifdef Q4_MIXED
 %include "host_slots.inc"
+%endif
+%ifdef Q4_HANDOFF
+%include "split_worker.inc"
 %endif
