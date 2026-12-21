@@ -1040,6 +1040,11 @@ graph_alloc:
     mov esi,2|16                    ; BAR-mapped WC VRAM for fast GPU RoPE reads + NT burst writes
     call alloc_checked
     mov [rope_va],rax
+%ifdef Q4_MIXED
+    call allocate_history
+    jmp graph_alloc_frequencies
+allocate_history:
+%endif
     xor r12d,r12d
     lea r13,[layers]
     lea r14,[state_ptrs]
@@ -1084,6 +1089,10 @@ graph_alloc:
     add rax,rcx
     cmp r12,rax
     jb .layer
+%ifdef Q4_MIXED
+    ret
+graph_alloc_frequencies:
+%endif
     ; Cache inverse frequencies for partial RoPE.
     xor ecx,ecx
 .freq:
@@ -6650,6 +6659,24 @@ emit_project_head:
     mov rcx,[out_hc_up]
     xor r8d,r8d
     mov r9,[snorm]
+%ifdef Q4_BATCH_HEAD
+    cmp byte [slots_on],0
+    je .normal
+    cmp byte [use_imma],0
+    je .normal
+    mov rax,[lm_head]
+    cmp dword [rax+tensor.type],14
+    jne .normal
+    test dword [rax+tensor.k],255
+    jnz .normal
+    mov rax,[target_pool]
+    cmp rax,[dec_pool]
+    jne .normal
+    call emit_slot_head_input
+    mov rdi,[lm_head]
+    jmp .project
+.normal:
+%endif
     call emit_hc_read
     jmp .ph_lm
 .ph_q35:
@@ -6660,6 +6687,9 @@ emit_project_head:
 .ph_lm:
     mov rdi,[lm_head]
     mov rsi,[snorm]
+%ifdef Q4_BATCH_HEAD
+.project:
+%endif
     mov rdx,[logits]
     xor ecx,ecx
     xor r8d,r8d
@@ -6838,6 +6868,12 @@ decode_step_and_head:
     mov edi,1                       ; run full forward + head + argmax!
     call run_decode_pool
     inc qword [position]
+%ifdef Q4_MIXED
+%ifndef SASS_SM120
+    cmp byte [pair_hold],0
+    jne .pair_deferred
+%endif
+%endif
     mov rax,[sx]
     cmp byte [is_qwen4],0
     je .dec_hi
@@ -6857,6 +6893,9 @@ decode_step_and_head:
 %endif
 %ifdef ABI_AHEAD
 .await_next:
+%endif
+%ifdef Q4_MIXED
+.pair_deferred:
 %endif
     ret
 .capacity:

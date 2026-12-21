@@ -56,7 +56,12 @@ kv_cover:
 
 ; At most 64 layers * 2 planes * (65536 tokens * 64 heads * 256 floats / MiB).
 section .bss
+; Coverage follows each slot, but shutdown drains one process-wide stack.
+%ifdef Q4_MIXED
+kv_handles: resd 64*2*4096*2
+%else
 kv_handles: resd 64*2*4096
+%endif
 kv_count: resd 1
 section .text
 kv_map:
