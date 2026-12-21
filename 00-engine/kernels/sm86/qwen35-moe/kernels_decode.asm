@@ -2820,6 +2820,7 @@ KERNEL %1
     S_IMAD_R            R19, R18, R12, R19, CTRL_ALU(6) ; + kh * hdim
     S_IMAD_WIDE_U32_I   R4, R19, 4, R4, CTRL_ALU(1)     ; in_head_ptr
     S_IADD3_R           R20, R3, R2, RZ, CTRL_WAIT(8, 6) ; start_pos + b (wait bar 3)
+    ; R20 is the absolute position within this slot, before cache indexing.
     S_IMAD_R            R20, R20, R17, RZ, CTRL_ALU(6)  ; (start_pos+b)*kvwidth
     S_IMAD_R            R20, R18, R12, R20, CTRL_ALU(6) ; + kh * hdim
     S_IMAD_WIDE_U32_I   R6, R20, %2, R6, CTRL_ALU(2)     ; out_head_ptr
@@ -2948,6 +2949,7 @@ KERNEL %1
     S_IADD3_R           R19, R19, R0, RZ, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R4, R19, 4, R4, CTRL_ALU(1)
     S_IADD3_R           R20, R3, R2, RZ, CTRL_WAIT(8, 6) ; start_pos + b (wait bar 3)
+    ; R20 is the absolute position within this slot, before cache indexing.
     S_IMAD_R            R20, R20, R17, RZ, CTRL_ALU(6)
     S_IMAD_R            R20, R18, R12, R20, CTRL_ALU(6)
     S_IADD3_R           R20, R20, R0, RZ, CTRL_ALU(6)

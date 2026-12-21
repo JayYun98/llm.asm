@@ -63,6 +63,7 @@ ifeq (,$(shell grep -l 'k_gemm_q6_k_q8_1_b2' base_kernels/kernels_q4k_dp4a_sm86.
 $(error Q4_BATCH_HEAD needs the two-row Q6_K kernel; omit it for chained decode)
 endif
 endif
+SLOT_OBJS := $(BUILD)/slot-scheduler.o $(BUILD)/syscalls.o
 .PHONY: test-slot-prompt
 test-slot-prompt:
 	$(MAKE) BUILD=$(BUILD)/turn SASS_DEFINES="-DQ4_MIXED -DQ4_HTTP" $(BUILD)/turn/slot-prompt $(BUILD)/turn/qwen35-trace
@@ -77,20 +78,21 @@ $(BUILD)/slot-prompt: tests/slot_prompt.asm $(BUILD)/qwen35
 test-slot-replay: test-slots
 	nasm -Werror -f elf64 -DTRACE_TURNS -I../../../runtime/http-server/ -o $(BUILD)/slot-base.o tests/slot_http.asm
 	nasm -Werror -f elf64 -DTRACE_TURNS -DSERVE_REPLAY -I../../../runtime/http-server/ -o $(BUILD)/slot-replay.o tests/slot_http.asm
-	ld -static -nostdlib -z noexecstack -o $(BUILD)/slot-base $(BUILD)/slot-base.o $(BUILD)/slot-scheduler.o
-	ld -static -nostdlib -z noexecstack -o $(BUILD)/slot-replay $(BUILD)/slot-replay.o $(BUILD)/slot-scheduler.o
+	ld -static -nostdlib -z noexecstack -o $(BUILD)/slot-base $(BUILD)/slot-base.o $(SLOT_OBJS)
+	ld -static -nostdlib -z noexecstack -o $(BUILD)/slot-replay $(BUILD)/slot-replay.o $(SLOT_OBJS)
 	python3 -B tests/test_slot_replay.py $(BUILD)/slot-base $(BUILD)/slot-replay
 
 .PHONY: test-slots
-test-slots: | $(BUILD)
+test-slots: $(BUILD)/syscalls.o | $(BUILD)
 	cd ../../../runtime/scheduler && nasm -Werror -f elf64 -o $(abspath $(BUILD))/slot-scheduler.o scheduler.asm
 	nasm -Werror -f elf64 -I../../../runtime/http-server/ -o $(BUILD)/slot-fixture.o tests/slot_http.asm
-	ld -static -nostdlib -z noexecstack -o $(BUILD)/slot-fixture $(BUILD)/slot-fixture.o $(BUILD)/slot-scheduler.o
+	ld -static -nostdlib -z noexecstack -o $(BUILD)/slot-fixture $(BUILD)/slot-fixture.o $(SLOT_OBJS)
 	python3 -B tests/test_slot_stream.py $(BUILD)/slot-fixture
 	python3 -B tests/test_slot_errors.py $(BUILD)/slot-fixture
+	python3 -B tests/test_multi_slots.py $(BUILD)/slot-fixture
 ifneq (,$(wildcard kv_cover.inc))
 	nasm -Werror -f elf64 -I../../../runtime/http-server/ -o $(BUILD)/slot-kv.o tests/test_slot_kv.asm
-	ld -static -nostdlib -z noexecstack -e check_slot_kv -o $(BUILD)/slot-kv $(BUILD)/slot-kv.o $(BUILD)/slot-scheduler.o
+	ld -static -nostdlib -z noexecstack -e check_slot_kv -o $(BUILD)/slot-kv $(BUILD)/slot-kv.o $(SLOT_OBJS)
 	$(BUILD)/slot-kv
 endif
 verify: $(BUILD)/qwen35
