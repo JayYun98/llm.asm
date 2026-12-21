@@ -123,6 +123,9 @@ slot_select:
     SLOT_FIELD rope_va,8
     SLOT_FIELD s_ple_emb,8
 %endif
+%ifdef Q4_BATCH_WIDE
+slot_state_base equ slot_offset
+%endif
     SLOT_FIELD state_ptrs,1024
 %ifdef PAGED_KV
     SLOT_FIELD kv_backed,8
@@ -220,6 +223,9 @@ slot_loop:
     call kv_reserve_pool
 %endif
     ; Set up the scheduler only after every slot owns its required GPU resources.
+%ifdef Q4_BATCH_WIDE
+    call wide_init
+%endif
     mov edx,[max_seq]
     lea edi,[rdx+15]
     shr edi,4
@@ -424,6 +430,15 @@ slot_begin:
     jc slot_reject
     mov rdx,[processed]
     mov rax,[slot_quota]
+%endif
+%ifdef Q4_BATCH_WIDE
+    ; The dense plan has no per-slot sparse index. The final output
+    ; is never fed back, so at most rcx-1 KV rows will be read.
+    cmp byte [q4_has_indexer],0
+    je .dense_ready
+    cmp rcx,2052
+    ja slot_reject
+.dense_ready:
 %endif
     mov edi,[slot_current]
     mov [slot_left+rdi*8],rax
@@ -918,6 +933,12 @@ slot_queue_decode:
     mov rax,[dec_pool]
     mov [slot_roots+rcx*8],rax
     mov [slot_tails+rcx*8],rdi
+%ifdef Q4_BATCH_WIDE
+    mov eax,[slot_current]
+    mov [wide_ids+rcx*4],eax
+    mov rax,[state_va]
+    mov [wide_states+rcx*8],rax
+%endif
     cmp byte [pair_hold],0
     je .submit
     inc dword [slot_queued]
@@ -948,6 +969,16 @@ slot_queue_decode:
     mov [slot_inflight],ecx
     call slot_wait_row
 %else
+%ifdef Q4_BATCH_WIDE
+    cmp ecx,2                      ; queued peers, excluding this last row
+    jb .chain
+    cmp byte [body_enabled],0
+    je .chain
+    call submit_wide
+    jnc .completed
+    mov ecx,[slot_queued]
+.chain:
+%endif
     mov rdi,[slot_roots]
 %ifdef Q4_BATCH_HEAD
     cmp qword [batch_head_pool],0
