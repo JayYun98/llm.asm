@@ -33,10 +33,17 @@ ten: dq 10.0
 two: dq 2.0
 section .text
 schedule_request:
+%ifdef Q4_HTTP
+    cmp dword [outstanding], 0
+    jne .wait
+    call q4_available
+    jc .wait
+%else
     cmp qword [active], 0
     jne .ret
     cmp dword [engine_busy], 0
     jne .ret
+%endif
     mov edi, clients
     call oldest_queued
     cmp qword [queue_timeout_ns], 0
@@ -51,7 +58,9 @@ schedule_request:
 .dispatch:
     test rbx, rbx
     jz .ret
+%ifndef Q4_HTTP
     mov [active], rbx
+%endif
     mov dword [rbx+Client.state], INFERRING
     cmp qword [rbx+Client.route], 4
     sete al
@@ -65,6 +74,11 @@ schedule_request:
     jz .bad
     cmp byte [rax+J_TYPE], '{'
     jne .bad
+%ifdef Q4_HTTP
+    call q4_validate
+    test eax, eax
+    jnz .error
+%endif
     call parameters
     test eax, eax
     jnz .error
@@ -75,6 +89,10 @@ schedule_request:
     call http_error
     jmp schedule_request
 .ret:
+%ifdef Q4_HTTP
+    jmp q4_step
+.wait:
+%endif
     ret
 
 oldest_queued:

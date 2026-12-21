@@ -3,6 +3,7 @@ default rel
 %include "engine_abi.inc"
 
 %define CLIENTS 48
+%define Q4_BOOT 4
 %define BODY_MAX 65536
 %define HEADER_MAX 8192
 %define INPUT_MAX (BODY_MAX+2*HEADER_MAX+4) ; room for terminal chunk/trailers
@@ -63,7 +64,13 @@ endstruc
 %endmacro
 
 section .rodata
+%ifdef Q4_HTTP
+q4_option: db '--slot-http',0
+q4_no_think: db '--no-think',0
+usage: db 'Usage: q4-server --engine PATH --model ID [--engine-arg ARG]... [--port 0..65535]',10
+%else
 usage: db 'Usage: asm-llm-server (--mock | --engine PATH) [--model ID] [--template chatml|llama3|qwen3] [--host IPv4] [--port 0..65535]',10
+%endif
 usage_len equ $-usage
 queue_help: db '  --queue-timeout-ms 1..60000 (default: off)',10
 queue_help_len equ $-queue_help
@@ -233,6 +240,17 @@ _start:
     add r13, 16
     jmp .args
 .parsed:
+%ifdef Q4_HTTP
+    cmp dword [address+4], 0x0100007f
+    jne bad_cli
+    cmp dword [is_mock], 0
+    jne bad_cli
+    cmp qword [model], default_model
+    je bad_cli
+    cmp dword [template_id], 0
+    jne bad_cli
+    mov dword [outstanding], Q4_BOOT
+%endif
     cmp qword [engine_path], 0
     setne al
     xor al, [is_mock]
@@ -652,7 +670,11 @@ close_client:
     mov eax, 3
     mov edi, [rbx+Client.fd]
     syscall
+%ifdef Q4_HTTP
+    call q4_detach
+%endif
     mov dword [rbx+Client.state], 0
+%ifndef Q4_HTTP
     cmp rbx, [active]
     jne .ret
     mov qword [active], 0
@@ -662,6 +684,7 @@ close_client:
     jne .ret
     inc qword [aborted]
     jmp cancel_if_idle
+%endif
 .ret:
     ret
 
@@ -704,7 +727,11 @@ flush_client:
 .next:
     mov dword [rbx+Client.state], INFERRING
     call rearm
+%ifdef Q4_HTTP
+    jmp fatal
+%else
     jmp ask_token
+%endif
 .ret:
     ret
 
@@ -743,10 +770,14 @@ drain_busy:
 complete_http:
     cmp dword [rbx+Client.keep], 0
     je close_client
+%ifdef Q4_HTTP
+    call q4_detach
+%else
     cmp rbx, [active]
     jne .advance
     mov qword [active], 0
 .advance:
+%endif
     mov rcx, [rbx+Client.received]
     mov rax, [rbx+Client.header]
     add rax, [rbx+Client.body]
@@ -766,8 +797,15 @@ complete_http:
 
 %include "http.inc"
 %include "json.inc"
+%ifdef Q4_HTTP
+Q4_CONTEXT_ERROR equ 1400             ; internal variant of HTTP 400
+%endif
 %include "request.inc"
 %include "response.inc"
 %include "engine.inc"
+%ifdef Q4_HTTP
+%include "q4.inc"
+%else
 %include "mock.inc"
+%endif
 section .note.GNU-stack noalloc noexec nowrite progbits
