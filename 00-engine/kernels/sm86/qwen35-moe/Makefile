@@ -90,6 +90,9 @@ test-slots: $(BUILD)/syscalls.o | $(BUILD)
 	python3 -B tests/test_slot_stream.py $(BUILD)/slot-fixture
 	python3 -B tests/test_slot_errors.py $(BUILD)/slot-fixture
 	python3 -B tests/test_multi_slots.py $(BUILD)/slot-fixture
+	nasm -Werror -f elf64 -DQ4_BUDGET -DTRACE_CHUNKS -I../../../runtime/http-server/ -o $(BUILD)/slot-budget.o tests/slot_http.asm
+	ld -static -nostdlib -z noexecstack -o $(BUILD)/slot-budget $(BUILD)/slot-budget.o $(SLOT_OBJS)
+	python3 -B tests/test_slot_budget.py $(BUILD)/slot-budget
 ifneq (,$(wildcard kv_cover.inc))
 	nasm -Werror -f elf64 -I../../../runtime/http-server/ -o $(BUILD)/slot-kv.o tests/test_slot_kv.asm
 	ld -static -nostdlib -z noexecstack -e check_slot_kv -o $(BUILD)/slot-kv $(BUILD)/slot-kv.o $(SLOT_OBJS)

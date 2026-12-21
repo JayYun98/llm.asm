@@ -281,6 +281,15 @@ another 4 MiB with SERVE_REPLAY for raw prompts (8 MiB total).
 completed decode rows in one submission. `chain` is the largest linked
 group that completed in that STEP, or zero for unlinked work.
 
+Add `-DQ4_BUDGET` to `-DQ4_MIXED` to let **all** planned decode rows
+advance once before the first pending non-final prefill chunk. The next
+STEP must run that entire chunk before any further deferral. Cancelling
+the deferred request clears its turn; cancelling a peer does not. Final
+chunks at the front and prefill-only steps use the normal budget.
+This can bring forward the next token on an active stream at the cost
+of a later first token for the newcomer. It does not bound the longest
+gap between tokens. Run `make test-slots` for all four slot counts.
+
 Add `-DSERVE_REPLAY` to skip tokenization and the ID copy when BEGIN
 repeats the last admitted prompt byte for byte in the same slot. This
 retains up to 256 KiB of raw bytes per slot. Use one process per trust
