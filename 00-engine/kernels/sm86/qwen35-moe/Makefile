@@ -60,7 +60,7 @@ test-ple-rows:
 	python3 -B tests/test_ple_rows.py $(test_dir)/kernels.o
 
 .PHONY: test-emu
-test-emu:
+test-emu: test-gpu-sample
 	$(MAKE) -C ../dense build/kernels_sm86.o
 	python3 -B -m unittest -v tests/test_sass_emu.py
 ifeq ($(findstring -DSASS_SM120,$(SASS_DEFINES)),)
@@ -148,3 +148,12 @@ test-batch-head: test_dir = $(BUILD)/batch-head
 test-batch-head:
 	$(MAKE) BUILD=$(test_dir) SASS_DEFINES="-DQ4_MIXED -DQ4_BATCH_HEAD" $(test_dir)/kernels.o
 	python3 -B tests/check_batch_head.py $(test_dir)
+
+.PHONY: test-gpu-sample
+test-gpu-sample: sample_dir = $(BUILD)/gpu-sample
+test-gpu-sample: $(BUILD)/math.o
+	$(MAKE) BUILD=$(sample_dir) SASS_DEFINES=-DGPU_SAMPLE $(sample_dir)/kernels.o
+	python3 -B tests/test_gpu_sample.py --object $(sample_dir)/kernels.o
+	nasm $(ASMFLAGS) -DGPU_SAMPLE -Werror -f elf64 -I./ -o $(sample_dir)/fallback.o tests/test_sample_fallback.asm
+	ld -z noexecstack -o $(sample_dir)/fallback $(sample_dir)/fallback.o $(BUILD)/math.o
+	$(sample_dir)/fallback
