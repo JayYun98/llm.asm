@@ -219,6 +219,9 @@ no_mtp_opt: db '--no-mtp',0
 %ifdef GSQ_MMQ
 mtp_opt: db '--mtp',0
 %endif
+%ifdef SERVE_RING
+serve_ring_opt: db '--serve-ring',0
+%endif
 serve_abi_opt: db '--serve-abi',0
 gpu_opt: db '--gpu',0
 inspect_opt: db '--inspect',0
@@ -300,6 +303,9 @@ _start:
 %endif
 %ifdef GSQ_MMQ
     OPTION mtp_opt,.mtp
+%endif
+%ifdef SERVE_RING
+    OPTION serve_ring_opt,.serve_ring
 %endif
     OPTION serve_abi_opt,.serve_abi
     OPTION gpu_opt,.gpu
@@ -455,6 +461,10 @@ _start:
     mov byte [slot_trace],1
     jmp .options
 %endif
+%ifdef SERVE_RING
+.serve_ring:
+    mov byte [ring_enabled],1
+%endif
 .serve_abi:
     mov byte [serve_abi_mode],1
     jmp .options
@@ -522,6 +532,12 @@ _start:
 .mtp_ok:
 %endif
     call tokenizer_init
+%ifdef SERVE_RING
+    cmp byte [ring_enabled],0
+    je .no_ring
+    call ring_init
+.no_ring:
+%endif
     mov edi,[device]
     cmp edi,-1
     jne .dev_ok
