@@ -66,15 +66,26 @@ later request. Without a checkpoint, prefill alone does not enable KV
 reuse. This is a pipe operation; HTTP requires a positive token limit.
 Run `make test-serve-replay` on Linux x86-64 without a GPU.
 
-## Paired Down projection
+## Paired and windowed Down projection
 
-On SM86, build with `make SASS_DEFINES=-DQ4_DOWN_PAIR` to share each
-activation load across two adjacent output rows for batches of 2–8 tokens,
-including two-token MTP verification. This requires Qwen4 routed Q4_K Down
-(top 8 of 256 experts, N=2048, K=512, 288 bytes per row) with a 16-byte
-aligned weight address. Single-token decode, other shapes, unaligned weights
-and the shared expert use the existing kernels. Run `make test-q4-down-pair`
-to compare output bits and activation reads against the stock kernel on CPU.
+On SM86, each warp can reuse one activation vector for two adjacent output
+rows of the Qwen4 routed Q4_K Down projection. Both kernels preserve the
+top-8 accumulation order. Choose either flag or build with both:
+
+```sh
+make SASS_DEFINES="-DQ4_DOWN_PAIR -DQ4_DOWN_WINDOWS"
+```
+
+- `-DQ4_DOWN_PAIR` handles batches of 2–8 tokens, including two-token MTP verification.
+- `-DQ4_DOWN_WINDOWS` handles 9–12 and 14–15 tokens. Two windows process
+  alternating groups of four tokens. The input and output addresses must
+  be aligned to 16 and 8 bytes, respectively.
+
+Both paths require 8 of 256 experts, N=2048, K=512, a 288-byte weight
+row and a 16-byte aligned weight address. Single-token decode, batches of
+13 or 16+ tokens, other shapes and the shared expert keep their existing
+dispatch. Run `make test-q4-down-pair test-down-windows` to compare
+output bits and activation reads against the stock kernel on CPU.
 
 ## Greedy pipe lookahead
 
