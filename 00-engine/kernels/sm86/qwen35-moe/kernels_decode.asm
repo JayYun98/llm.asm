@@ -3473,6 +3473,23 @@ KERNEL k_argmax_fast_p2
     S_LDG_E_64          R10, R4, 0, CTRL_WR(0, 4), PRED_P0
     S_NOP               CTRL_WAIT(1, 1)
 
+%ifdef Q4_PERSIST
+    ; Only the persistent head supplies eight tiles of 128 pairs.
+    S_ISETP_U32_I       CMP_NE, P0, R8, 1024, CTRL_YLD(13)
+    S_BRA               .tile_done, PRED_P0, CTRL_ALU(5)
+    %assign _tile 1
+    %rep 7
+        S_LDG_E_64      (10+2*_tile), R4, (1024*_tile), CTRL_WR(0, 1 + (_tile / 7))  ; wait after the last load
+        %assign _tile _tile+1
+    %endrep
+    S_NOP               CTRL_WAIT(1, 1)
+    %assign _tile 1
+    %rep 7
+        ARGMAX_TIE_UPDATE R10, R11, (10+2*_tile), (11+2*_tile)
+        %assign _tile _tile+1
+    %endrep
+.tile_done:
+%endif
     %assign _d 16
     %rep 5
         S_SHFL_BFLY     R16, R10, _d, CTRL_WR(0, 1)

@@ -6639,7 +6639,11 @@ emit_one_layer:
     ret
 
 ; Emit final RMSNorm + LM head + fast 2-stage Argmax (reads RDI = head_in VA).
+%ifdef Q4_PERSIST
+prepare_head_input:
+%else
 emit_project_head:
+%endif
     mov qword [batch],1
     mov dword [grid_y],1
     mov dword [grid_z],1
@@ -6658,6 +6662,11 @@ emit_project_head:
     mov ecx,1
     call emit_rmsnorm
 .ph_lm:
+%ifdef Q4_PERSIST
+    ret
+emit_project_head:
+    call prepare_head_input
+%endif
     mov rdi,[lm_head]
     mov rsi,[snorm]
     mov rdx,[logits]
@@ -6692,25 +6701,7 @@ emit_head_argmax:
     mov rdx,[snorm]
     mov ecx,1
     call emit_rmsnorm
-    mov rdi,[snorm]
-    mov rax,[lm_head]
-    mov ecx,[rax+tensor.k]
-    call emit_decode_quant
-    mov dword [grid_y],1
-    mov dword [grid_z],1
-    ARG64_AT 0x00,[logits]
-    WEIGHT_VA 0x08,[lm_head]
-    ARG64_AT 0x10,[imma_q]
-    mov rax,[lm_head]
-    mov ecx,[rax+tensor.n]
-    mov [args+0x18],ecx             ; M (vocab)
-    mov ecx,[rax+tensor.k]
-    mov [args+0x1c],ecx             ; K
-    mov ecx,[rax+tensor.row]
-    mov [args+0x20],ecx             ; row_stride
-    mov dword [args+0x24],0
-    ARG64_AT 0x28,[imma_sc]
-    ARG64_AT 0x30,[logits]          ; scratch for the per-CTA winners
+    %include "q6_argmax_input.inc"
     mov rax,[ctrl]
     add rax,0x300c
     mov [args+0x38],rax             ; out token id (emit_argmax's slot)
@@ -6728,6 +6719,63 @@ emit_head_argmax:
     ret
 .plain:
 %endif
+    call emit_project_head
+    jmp emit_argmax
+%endif
+
+%ifdef Q4_PERSIST
+extern k_q6_persistent
+; Use only for CLI greedy decode. Dynamic ABI temperature, sampling and
+; the paired head need materialized logits or their own graph tails.
+emit_persistent_head:
+    cmp byte [dump_mode],0
+    jne .plain
+    cmp byte [mtp_disabled],0
+    je .plain
+    cmp byte [serve_abi_mode],0
+    jne .plain
+%ifdef Q4_MIXED
+    cmp byte [slots_on],0
+    jne .plain
+%endif
+    cmp byte [mtp_ready],0
+    jne .plain
+    cmp dword [temperature],0
+    jne .plain
+    cmp byte [use_imma],0
+    je .plain
+    mov rax,[lm_head]
+    cmp dword [rax+tensor.type],14
+    jne .plain
+    mov ecx,[rax+tensor.k]
+    test ecx,ecx
+    jz .plain
+    cmp rcx,[dim]
+    jne .plain
+    test ecx,255
+    jnz .plain
+    shr ecx,8
+    imul rcx,210
+    cmp [rax+tensor.row],rcx
+    jne .plain
+    mov ecx,[vocab]
+    cmp ecx,4096
+    jb .plain
+    cmp dword [rax+tensor.n],ecx
+    jne .plain
+    ; RMSNorm can supply Q8_1 directly. HC read invalidates fresh FP32 output.
+    call prepare_head_input
+    %include "q6_argmax_input.inc"
+    mov dword [args+0x48],1024
+    OP_EX k_q6_persistent,1024,128,64,1024  ; R55 plus SM86 register margin
+    ARG64_AT 0,[logits]
+    mov rax,[state_va]
+    add rax,12
+    mov [args+8],rax
+    mov dword [args+0x10],1024
+    OP_EX k_argmax_fast_p2,1,128,32,1024
+    ret
+.plain:
     call emit_project_head
     jmp emit_argmax
 %endif
@@ -6779,7 +6827,9 @@ build_decode_graph:
     je .bdg_hi
     mov rdi,[sR]                    ; Qwen4: 4-stream residual at [sR]
 .bdg_hi:
-%ifdef SASS_SM120
+%ifdef Q4_PERSIST
+    call emit_persistent_head
+%elifdef SASS_SM120
     call emit_head_argmax
 %else
     call emit_project_head

@@ -204,3 +204,22 @@ matvec launches, including a zero input in either slot:
 ```sh
 make test-batch-head
 ```
+
+## Persistent GPU runtime: Q6_K projection and greedy winner selection
+
+On SM86/89 build with `SASS_DEFINES=-DQ4_PERSIST` and use `--no-mtp`
+for greedy CLI decoding. A fixed grid walks vocabulary rows and writes
+one (score, ID) per CTA. The final reduction reads all 1,024 pairs and
+uses the lower ID on ties. The stock path still handles normal 128-pair
+reductions. Eligibility requires contiguous Q6_K rows matching the model width
+(210 bytes per 256 columns) and at least 4,096 rows. Both RMS and HC heads use the same
+normalization as ordinary projection. Reuse the fused Q8_1 output from
+RMSNorm; the HC path quantizes fresh FP32 values. Sampling, logit dumps and the
+resident ABI require full scores and retain their original path.
+This targets single-request greedy runs without MTP (for example,
+models lacking a draft head). It does not accelerate default Qwen4 MTP.
+For a vocabulary of 248,320, this stage writes 8,192 bytes of candidates
+instead of 993,280 bytes of FP32 scores. The logits buffer remains allocated
+for other paths. This reduces intermediate writes, not reserved VRAM.
+Run `make test-persistent` on the host. This covers the output layer;
+whole-model GPU scheduling is a separate feature.
