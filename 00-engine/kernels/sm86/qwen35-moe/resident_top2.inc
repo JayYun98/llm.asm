@@ -113,6 +113,20 @@ KERNEL k_top2_pairs
     S_LOP3_R %1,%1,R9,LOP3_XOR,CTRL_ALU(6)
 %endmacro
 
+%macro TOP2_RNG 0
+    TOP2_XOR_RIGHT 12
+    S_SHL_I R20,R24,25,CTRL_ALU(1)
+    S_SHF_R_U32_I R21,R24,7,CTRL_ALU(1)
+    S_SHL_I R22,R25,25,CTRL_ALU(6)
+    S_LOP3_R R21,R21,R22,LOP3_XOR,CTRL_ALU(1)
+    S_LOP3_R R24,R24,R20,LOP3_XOR,CTRL_ALU(6)
+    S_LOP3_R R25,R25,R21,LOP3_XOR,CTRL_ALU(6)
+    TOP2_XOR_RIGHT 27
+    S_IMAD_WIDE_U32_I R26,R24,0x4f6cdd1d,RZ,CTRL_ALU(8)
+    S_IMAD_I R27,R25,0x4f6cdd1d,R27,CTRL_ALU(6)
+    S_IMAD_I R27,R24,0x2545f491,R27,CTRL_ALU(6)
+%endmacro
+
 ; One CTA of 256 threads. (pairs, output ID, inverse temperature)
 KERNEL k_top2_draw
     S_S2R R0,SR_TID_X,CTRL_WR(0,1)
@@ -132,17 +146,7 @@ KERNEL k_top2_draw
     S_FMUL_R R14,R14,R8,CTRL_ALU(6)
     S_FMUL_I R14,R14,0x3fb8aa3b,CTRL_ALU(6) ; log2(e)
     S_MUFU MUFU_EX2,R16,R14,CTRL_WR_WAIT(1,1,4)
-    TOP2_XOR_RIGHT 12
-    S_SHL_I R20,R24,25,CTRL_ALU(1)
-    S_SHF_R_U32_I R21,R24,7,CTRL_ALU(1)
-    S_SHL_I R22,R25,25,CTRL_ALU(6)
-    S_LOP3_R R21,R21,R22,LOP3_XOR,CTRL_ALU(1)
-    S_LOP3_R R24,R24,R20,LOP3_XOR,CTRL_ALU(6)
-    S_LOP3_R R25,R25,R21,LOP3_XOR,CTRL_ALU(6)
-    TOP2_XOR_RIGHT 27
-    S_IMAD_WIDE_U32_I R26,R24,0x4f6cdd1d,RZ,CTRL_ALU(8)
-    S_IMAD_I R27,R25,0x4f6cdd1d,R27,CTRL_ALU(6)
-    S_IMAD_I R27,R24,0x2545f491,R27,CTRL_ALU(6)
+    TOP2_RNG
     ; Use the leading 24 uniform bits. Near the FP64 decision boundary
     ; (within 2^-17 of 1), return -1 without advancing the device RNG.
     S_SHF_R_U32_I R27,R27,8,CTRL_ALU(6)
@@ -159,3 +163,7 @@ KERNEL k_top2_draw
     S_STG_E_64 R4,4096,R24,CTRL_ALU(6),PRED_P2
     S_STG_E R6,0,R29,CTRL_ALU(6)
     FINISH
+
+%ifdef RESIDENT_LISTS
+%include "resident_lists.inc"
+%endif
