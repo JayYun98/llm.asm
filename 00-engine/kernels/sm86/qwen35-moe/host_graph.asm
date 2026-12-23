@@ -745,6 +745,11 @@ STATE_SEQ_ALIGN equ 256             ; suggested --max-seq is a multiple of this
 ;   >= 2 * attention layers * bytes per position * max_seq
 ; The process exits through fatal, which releases the probe allocations.
 fail_state:
+%ifdef Q4_TREE_ATTN
+    ; The sequence hint uses stdout, reserved for ID frames in worker mode.
+    cmp byte [tree_mode],0
+    jne fail_gpu
+%endif
     xor ebx,ebx                     ; attention layers in total
     xor r13d,r13d                   ; attention layers already allocated (index < r12)
     xor r15d,r15d                   ; DeltaNet state bytes still needed (index >= r12)
@@ -4034,7 +4039,24 @@ emit_fast_gemv:
     push qword [batch]
     push rbp
     xor ebp,ebp
+%ifdef Q4_TREE_ATTN
+    ; Wider verify batches can reuse the two-row decode kernels.
+    cmp byte [tree_live],0
+    je .one_row
+    test r14d,r14d
+    jnz .one_row
+    test byte [batch],1
+    jnz .one_row
+    cmp qword [batch],2
+    jbe .one_row
+    mov qword [batch],2
+    jmp .rows
+.one_row:
+%endif
     mov qword [batch],1
+%ifdef Q4_TREE_ATTN
+.rows:
+%endif
 %ifndef SASS_SM120
     ; A cached Q8_1 input skips the quantizer that normally sets the Q6_K grid.
     mov dword [grid_y],1
@@ -4049,14 +4071,24 @@ emit_fast_gemv:
     xor r9d,r9d
     call emit_fast_gemv
     mov eax,[rbx+tensor.k]
+%ifdef Q4_TREE_ATTN
+    imul rax,[batch]
+%endif
     lea r12,[r12+rax*4]
     mov eax,[rbx+tensor.n]
+%ifdef Q4_TREE_ATTN
+    imul rax,[batch]
+%endif
     lea r13,[r13+rax*4]
     test r15,r15
     jz .per_token_unscaled
     add r15,4
 .per_token_unscaled:
+%ifdef Q4_TREE_ATTN
+    add rbp,[batch]
+%else
     inc rbp
+%endif
     cmp rbp,[rsp+8]
     jb .per_token_next
     pop rbp
@@ -5491,6 +5523,10 @@ precompute_rope_cache:
 
 compute_rope_angles:
     push rbx
+%ifdef Q4_TREE_ATTN
+    cmp byte [tree_live],0
+    jne .live_rope
+%endif
     mov rax,[position]
     mov rcx,[batch]
     lea rdx,[rax+rcx]
@@ -5508,11 +5544,43 @@ compute_rope_angles:
     ret
 .live_rope:
     xor ebx,ebx
+%ifdef Q4_TREE_ATTN
+    xor r10d,r10d
+%endif
     lea rdi,[rope_host]
     lea r9,[rope_freq]
 .angle_token:
     mov rax,[position]
+%ifdef Q4_TREE_ATTN
+    cmp byte [tree_live],0
+    je .serial_pos
+    mov rcx,rbx
+    shl rcx,6
+    mov ecx,[tree_paths+rcx]
+    ; Parents precede children, so new depths arrive in order. Keep
+    ; the first host row for siblings even past the fixed RoPE cache.
+    cmp rcx,r10
+    jb .repeat_depth
+    mov [tree_rope_rows+rcx*8],rdi
+    inc r10d
+    add rax,rcx
+    cmp rax,ROPE_CACHE_N
+    jae .pos
+    imul rax,[rope_dim]
+    lea rsi,[rope_cache+rax*4]
+    jmp .copy_row
+.repeat_depth:
+    mov rsi,[tree_rope_rows+rcx*8]
+.copy_row:
+    mov rcx,[rope_dim]
+    rep movsd
+    jmp .next_angle
+.serial_pos:
+%endif
     add rax,rbx
+%ifdef Q4_TREE_ATTN
+.pos:
+%endif
     cvtsi2ss xmm0,rax
     xor ecx,ecx
     mov rdx,[rope_dim]
@@ -5530,6 +5598,9 @@ compute_rope_angles:
     cmp rcx,rdx
     jb .angle_pair
     lea rdi,[rdi+rdx*8]
+%ifdef Q4_TREE_ATTN
+.next_angle:
+%endif
     inc rbx
     cmp rbx,[batch]
     jb .angle_token
@@ -5787,6 +5858,19 @@ emit_forward_layers:
     lea r13,[layers]
     lea r14,[state_ptrs]
 .layer:
+%ifdef Q4_TREE_ATTN
+    ; Repeated per-edge kernels can exceed the dynamic pool. Fence between
+    ; layers with room left for a full 15-row Qwen4 layer.
+    cmp byte [tree_live],0
+    je .space
+    mov rax,[target_pool]
+    cmp rax,[qmd_pool]
+    jne .space
+    cmp qword [pending],3072
+    jb .space
+    call flush_graph
+.space:
+%endif
     call emit_one_layer
     inc r12
     add r13,320
@@ -6715,10 +6799,21 @@ emit_one_layer:
     ; Both QK kernels read the step and batch, regardless of weight format.
     ARG32_AT 0x68,[rope_freq+4]
     ARG32_AT 0x6c,[batch]
+%ifdef Q4_TREE_ATTN
+    xor eax,eax
+    cmp byte [tree_live],0
+    cmovne rax,[tree_path_va]
+    mov [args+0x70],rax
+%endif
 %ifdef GSQ_MMQ
     ; c0[0x1cc] selects only the RMS reduction (8 warps vs 2).
     ; Keep the full Y grid, but normalize each row as in B=1 decode.
     cmp byte [mtp_verify_snap],0
+    je .qk_order_ok
+    mov dword [args+0x6c],1
+.qk_order_ok:
+%elifdef Q4_TREE_ATTN
+    cmp byte [tree_live],0
     je .qk_order_ok
     mov dword [args+0x6c],1
 .qk_order_ok:
@@ -6748,7 +6843,7 @@ emit_one_layer:
     call qwen4_emit_idx_k
     mov eax,[position]
     add eax,[batch]
-    cmp eax,2052
+    cmp eax,Q4_SPARSE_START
     jb .fa_no_idx
     ; Sparse QSA attention kernels require FP16 KV, hdim == 256, and (for B <= 8) gqa == 8.
     ; Fail loudly instead of silently diverting to dense attention.
@@ -6785,6 +6880,24 @@ emit_one_layer:
     movss xmm1,[one]
     divss xmm1,xmm0
     movss [args+0x3c],xmm1
+%ifdef Q4_TREE_ATTN
+    cmp byte [tree_live],0
+    je .linear
+    ; A final depth of B-1 means every row is an ancestor in physical order.
+    mov rax,[tree_leaf]
+    mov eax,[rax]
+    inc eax
+    cmp eax,[batch]
+    je .fa_vector
+    ARG64_AT 0x40,[tree_path_va]
+    mov eax,[batch]
+    mov [grid_y],eax
+    mov dword [grid_z],1
+    mov edi,k_attn_q4_tree
+    mov eax,k_attn_q4_tree_half
+    jmp .fa_launch_attn
+.linear:
+%endif
     cmp qword [hdim],256
     jne .fa_attn_dec
 %ifndef SASS_SM120
@@ -9402,6 +9515,22 @@ forward:
     mov [rdx+8],eax                 ; state[8] = batch
     call compute_rope_angles
     sfence
+%ifdef Q4_TREE_ATTN
+    cmp byte [tree_live],0
+    je .dynamic
+    cmp qword [batch],4
+    jne .dynamic
+    mov rax,[tree_leaf]
+    cmp dword [rax],3
+    jne .dynamic
+    cmp byte [tree_reuse],0
+    je .dynamic
+    cmp qword [nlayer],40
+    jne .dynamic
+    cmp qword [position],DECODE_LONG_POSITION-4
+    jbe tree_run_chain
+.dynamic:
+%endif
     mov rax,[qmd_pool]
     mov [target_pool],rax
 %ifdef PROFILE_QMD
