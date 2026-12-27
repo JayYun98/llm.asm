@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from wide_moe import check_moe
+from wide_prefill import check_prefill
 
 
 def u32(data, off):
@@ -318,6 +319,7 @@ if __name__ == '__main__':
 
     record = '<Q6I256s'
     check_moe(binary.parent, read_symbols, record)
+    check_prefill(binary.parent, read_symbols, record)
     park_suite()
     # Non-contiguous 4 and 8, full 16, mixed attention lengths,
     # geometry refresh, cached replay, and cancellation down to idle.
