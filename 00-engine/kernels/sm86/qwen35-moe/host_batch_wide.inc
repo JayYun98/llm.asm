@@ -354,7 +354,12 @@ section .data
 wide_msg: db 'Q4_BATCH_WIDE completed live='
 .live: db '00 width='
 .width: db '00 plan='
-.source: db 'B',10
+.source: db 'B'
+%ifdef Q4_WIDE_MOE
+    db ' moe='
+.moe: db '0'
+%endif
+    db 10
 .length equ $-wide_msg
 section .text
 wide_trace:

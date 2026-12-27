@@ -1,3 +1,10 @@
+%ifdef Q4_WIDE_MOE
+%ifndef Q4_BATCH_WIDE
+    %fatal "Q4_WIDE_MOE requires Q4_BATCH_WIDE"
+%elifndef Q4_MOE_WALK
+    %fatal "Q4_WIDE_MOE requires Q4_MOE_WALK"
+%endif
+%endif
 %define NORMAL_QMDS 8192
 %ifdef Q4_BATCH_WIDE
 %ifdef GSQ_MMQ

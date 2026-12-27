@@ -7398,6 +7398,19 @@ emit_one_layer:
 %endif
 .ffn_norm_done:
 %ifdef Q4_BATCH_WIDE
+%ifdef Q4_WIDE_MOE
+    cmp byte [body_baking],0
+    je .ffn_scalar
+    call body_moe_supported
+    test eax,eax
+    jz .ffn_scalar
+    mov byte [body_group],1
+%ifdef Q4_BATCH_TRACE
+    mov byte [wide_msg.moe],'1'
+%endif
+    jmp .moe_router
+.ffn_scalar:
+%endif
     BODY_SPLIT ffn
 %endif
 
@@ -7510,6 +7523,9 @@ emit_one_layer:
 %endif
     cmp qword [batch],16
     jae .moe_sep_router
+%ifdef Q4_WIDE_MOE
+.moe_router:
+%endif
     mov rax,[r13+ROUTER]
     mov rbx,[r13+SROUTER]
     cmp dword [rax+tensor.type],0
@@ -7547,6 +7563,10 @@ emit_one_layer:
 %ifdef GSQ_MMQ
     cmp byte [gsq_wide],0
     jne .router_single              ; short GSQ rows use the decode reduction
+%endif
+%ifdef Q4_WIDE_MOE
+    cmp byte [body_group],0
+    jne .router_single
 %endif
     cmp byte [mtp_verify_snap],0
     je .router_gemv
@@ -7876,6 +7896,10 @@ emit_one_layer:
     ; Conditions: batch >= 16, experts <= 256, topk in [1..32],
     ;             EG & EU are Q4_K (12) or IQ4_XS (23), ED is Q5_K (13) or Q4_K (12),
     ;             ffwidth % 256 == 0, dim % 256 == 0.
+%ifdef Q4_WIDE_MOE
+    cmp byte [body_group],0
+    jne .iq4_ready
+%endif
     cmp qword [batch],16
     jb .moe_decode_gu
     cmp qword [experts],256
@@ -8329,6 +8353,9 @@ emit_one_layer:
     IQ4_SHAPE rbx
 %unmacro IQ4_SHAPE 1
 
+%ifdef Q4_WIDE_MOE
+.iq4_ready:
+%endif
     extern k_q4_moe_group, k_q4_moe_iq4xs_walk
     mov rbx,[batch]
     imul ebx,[topk]
@@ -8890,6 +8917,14 @@ emit_one_layer:
     call emit_vec_add
 
 .moe_shared:
+%ifdef Q4_WIDE_MOE
+    cmp byte [body_group],0
+    je .shared_start
+    BODY_SPLIT shared
+.moe_one_shared:
+    mov qword [decode_q_input],0
+.shared_start:
+%endif
 %ifdef PROFILE_QMD
     mov dword [profile_group],0x80000000
 %endif
@@ -9140,7 +9175,18 @@ emit_one_layer:
     pop qword [batch]
 %endif
 %ifdef Q4_BATCH_WIDE
+%ifdef Q4_WIDE_MOE
+    cmp byte [body_group],0
+    je .one_ffn
+    BODY_JOIN shared,.moe_one_shared
+    mov byte [body_group],0
+    jmp .wide_ffn_done
+.one_ffn:
+%endif
     BODY_JOIN ffn,.moe
+%ifdef Q4_WIDE_MOE
+.wide_ffn_done:
+%endif
 %endif
 %ifdef PROFILE_QMD
     mov dword [profile_group],0

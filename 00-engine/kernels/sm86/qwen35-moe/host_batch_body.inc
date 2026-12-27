@@ -2,6 +2,9 @@
 section .bss
 body_enabled: resb 1
 body_baking: resb 1
+%ifdef Q4_WIDE_MOE
+body_group: resb 1
+%endif
 body_stripes: resb SLOT_MAX
 body_q5: resd 1
 body_q8: resd 1
@@ -137,6 +140,56 @@ body_supported:
 %unmacro BODY_WEIGHT 2-3
 %unmacro BODY_HC 3
 
+%ifdef Q4_WIDE_MOE
+body_moe_supported:
+    mov ecx,[ffwidth]
+    test ecx,ecx
+    jz .no
+    test ecx,255
+    jnz .no
+%macro MOE_WEIGHT 4-6
+    mov rax,[r13+%1]
+    cmp dword [rax+tensor.k],%2
+    jne .no
+    cmp dword [rax+tensor.n],%3
+    jne .no
+    cmp dword [rax+tensor.experts],%4
+    jne .no
+%if %0 = 6
+    cmp dword [rax+tensor.type],%5
+    jne .no
+    cmp qword [rax+tensor.row],%6
+    jne .no
+%endif
+    mov rdx,[rax+tensor.offset]
+    add rdx,[weights]
+    test dl,15
+    jnz .no
+%endmacro
+    MOE_WEIGHT ROUTER,2048,256,1,0,8192
+    MOE_WEIGHT SROUTER,2048,1,1,0,8192
+    MOE_WEIGHT EG,2048,ecx,256,23,1088
+    MOE_WEIGHT EU,2048,ecx,256,23,1088
+    MOE_WEIGHT ED,ecx,2048,256
+%unmacro MOE_WEIGHT 4-6
+    mov edx,144
+    cmp dword [rax+tensor.type],12
+    je .down
+    cmp dword [rax+tensor.type],13
+    jne .no
+    mov edx,176
+.down:
+    imul edx,ecx
+    shr edx,8
+    cmp [rax+tensor.row],rdx
+    jne .no
+    mov eax,1
+    ret
+.no:
+    xor eax,eax
+    ret
+%endif
+
 ; Visit dense rows in reverse. Long attention uses sv as stripe scratch
 ; after caching V, so only the lower addresses still contain live V rows.
 %macro BODY_OFFSET 3
@@ -159,10 +212,14 @@ body_supported:
     %2 [snorm],rax
     BODY_OFFSET %2,sk,kvwidth
     %2 [sv],rax
-%elifidni %1,ffn
+%else
     BODY_OFFSET %2,sR,hc_dim
     BODY_OFFSET %2,sx_norm,dim
     %2 qword [s_hc_inj],16
+%ifidni %1,shared
+    %2 [sx],rax
+    %2 qword [ssroute],4
+%endif
 %endif
 %endmacro
 

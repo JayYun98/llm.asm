@@ -634,9 +634,9 @@ the private chains even if more slots are resident.
 
 Each round packs the live decode rows, keeping a per-request state table.
 Compatible Q5_K, Q8_0 and Q6_K projections share weights. Independent
-recurrent states and attention positions are preserved. The expert stage
-still visits individual rows. The plan cache uses membership and attention
-geometry. Layout or capacity mismatches retain the private chain.
+recurrent states and attention positions are preserved. By default, experts
+run per row. The plan cache uses membership and attention geometry.
+Layout or capacity mismatches retain the private chain.
 
 `Q4_BATCH_WIDE` enables the full plan, including the cache, reductions,
 recurrent state, attention and QKV projections. It requires `Q4_MIXED`,
@@ -646,6 +646,25 @@ with `Q4_BLOCKS`, `Q4_SLOT_ASYNC` or `GSQ_MMQ`. Leave
 requests needing more than 2,051 KV rows; the dense plan does not
 maintain a private sparse index for each row. The shared projection path requires
 the checked hybrid layer and tensor layouts. Layer counts come from GGUF.
+
+#### Group IQ4_XS experts across live rows
+
+Add `-DQ4_MOE_WALK -DQ4_WIDE_MOE` to the wide build to group the top
+eight routes per row across 3 to 16 live decode rows. The router still
+scores each row in decode order. The IQ4_XS walk shares Gate and Up
+weights across routes and restores row and rank order for Down.
+The shared expert and residual writes stay per request.
+
+Each layer needs 256 experts, FP32 routers, IQ4_XS Gate and Up, and
+Q4_K or Q5_K Down. The weights must have contiguous rows and 16-byte
+alignment. The expert width must be a multiple of 256. Other layers
+keep the per-row loop. With `-DQ4_BATCH_TRACE`, `moe=1` means at least
+one layer grouped routes.
+
+Add `-DQ4_MOE_X4` to pack each activation once in the idle prefill
+scatter buffer. `make test-wide-plan` checks both variants, including
+mixed layouts and slot replacement. `make test-iq4-walk test-iq4-x4`
+compares emulated outputs with the single-row kernel.
 
 ### Batch the Qwen4 output head on SM86 and SM89
 

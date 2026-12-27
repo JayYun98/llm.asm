@@ -1,18 +1,23 @@
 ; Bake and submit real slot graphs with host memory in place of BAR
 ; mappings. Only driver allocation, submission and the fence are wrapped.
+%ifdef Q4_WIDE_MOE
+%include "../../../runtime/scheduler/scheduler_abi.inc"
+%define sb_release replace_after_release
+%endif
 %include "main.asm"
+%undef sb_release
 %include "tests/wide_park_fixture.inc"
 
 section .rodata
-%macro TENSOR 5-7 0,0
+%macro TENSOR 5-8 0,0,1
 align 16
 %1:
     dq 0
-    dd %2,%3,1,%4
+    dd %2,%3,%8,%4
 %if %7
-    dq %5, %7, (%3)*(%5), %6
+    dq %5, %7, (%3)*(%5)*(%8), %6
 %else
-    dq %5, (%1-$$)*0x100000, (%3)*(%5), %6
+    dq %5, (%1-$$)*0x100000, (%3)*(%5)*(%8), %6
 %endif
 %endmacro
 TENSOR emb_w,2048,248320,8,2176
@@ -34,8 +39,20 @@ TENSOR ple_k,2048,8192,30,4096
 TENSOR ple_v,2048,2048,30,4096
 TENSOR f32_w,2048,1,0,8192
 TENSOR route_w,2048,256,0,8192
+%ifdef Q4_WIDE_MOE
+TENSOR gate_w,2048,512,23,1088,0,0x10000000,256
+TENSOR up_w,2048,512,23,1088,0,0x20000000,256
+TENSOR offset_up,2048,512,23,1088,0,0x20000008,256
+TENSOR padded_up,2048,512,23,1104,0,0,256
+TENSOR padded_down,512,2048,13,368,0,0,256
+TENSOR padded_route,2048,256,0,8208
+TENSOR down_w,512,2048,13,352,0,0,256
+TENSOR down4_w,512,2048,12,288,0,0,256
+TENSOR gate4_w,2048,512,12,1152,0,0,256
+%else
 TENSOR gate_w,2048,512,12,1152
 TENSOR down_w,512,2048,13,352
+%endif
 TENSOR shared_w,2048,512,8,2176,0x450000000
 TENSOR shared_down,512,2048,8,544,0x460000000
 
@@ -46,6 +63,7 @@ test_pool: resb HOST_QMDS*1024
     resb ATTN_TABLE_BYTES
 test_ctrl: resb 65536
 test_states: resb SLOT_MAX*256
+replacement: resb 256
 test_ple: resb SLOT_MAX*8192
 test_rope: resb SLOT_MAX*1024
 test_prompt: resd 2048
@@ -179,6 +197,18 @@ check_slot_wide:
     mov qword [rdi+EG],gate_w
     mov qword [rdi+EU],gate_w
     mov qword [rdi+ED],down_w
+%ifdef Q4_WIDE_MOE
+    mov qword [rdi+EU],up_w
+    cmp dword [options+8],6
+    jne .iq4
+    mov qword [rdi+EG],gate4_w
+    mov qword [rdi+EU],gate4_w
+.iq4:
+    cmp dword [options+8],18
+    jne .down_ready
+    mov qword [rdi+ED],down4_w
+.down_ready:
+%endif
     mov qword [rdi+SG],shared_w
     mov qword [rdi+SU],shared_w
     mov qword [rdi+SD],shared_down
@@ -215,6 +245,15 @@ check_slot_wide:
     add rdi,320
     dec ecx
     jnz .layer
+%ifdef Q4_WIDE_MOE
+    cmp dword [options+8],27
+    jne .layout_ok
+    mov qword [layers+1*320+EU],padded_up
+    mov qword [layers+2*320+ED],padded_down
+    mov qword [layers+3*320+ROUTER],padded_route
+    mov qword [layers+4*320+EU],offset_up
+.layout_ok:
+%endif
     mov edi,SLOT_MAX*128
     mov esi,[slot_count]
     mov edx,2048
@@ -227,7 +266,10 @@ check_slot_wide:
     movzx ecx,byte [options+4]
     mov [rax+arena.cursor],ecx
     mov eax,[options+8]
+    cmp eax,25
+    ja .init
     mov [pair_test],eax
+.init:
     call wide_init
     mov eax,[options+12]
     test eax,eax
@@ -283,8 +325,17 @@ check_slot_wide:
     call build_decode_graph
     pop rax
     mov [position],rax
-    jmp .history_ready
+    call .history_ready
+    jmp .skip
 .admit:
+    call .admit_slot
+.skip:
+    inc ebx
+    cmp ebx,[slot_count]
+    jb .slot
+    jmp slot_done
+
+.admit_slot:
     mov [position],rax
     call build_decode_graph
 .history_ready:
@@ -303,17 +354,36 @@ check_slot_wide:
     call sb_admit
     test rax,rax
     jnz usage_error
-.skip:
-    inc ebx
-    cmp ebx,[slot_count]
-    jb .slot
-    jmp slot_done
+    ret
 
 .buffers:
     stosq
     add rax,1<<26
     loop .buffers
     ret
+
+%ifdef Q4_WIDE_MOE
+replace_after_release:
+    cmp dword [options+8],26
+    jne sb_release
+    cmp esi,15
+    jne usage_error
+    call sb_release
+    test rax,rax
+    jnz usage_error
+    push rbx
+    mov ebx,15
+    mov edi,ebx
+    call slot_select
+    mov qword [state_va],replacement
+    mov dword [slot_token+rbx*4],900
+    mov qword [slot_left+rbx*8],16
+    bts [slot_live],ebx
+    mov eax,1100
+    call check_slot_wide.admit_slot
+    pop rbx
+    ret
+%endif
 
 global __wrap_gpu_alloc
 __wrap_gpu_alloc:

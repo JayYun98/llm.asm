@@ -56,13 +56,17 @@ class Trace(CheckedMemory):
         return super().write(va, data)
 
 
-def schedule(k, mem, ids, src, values):
-    jobs = mem.alloc(ids.size * 8)
+def schedule(k, mem, ids, src, values, reuse=None):
+    if reuse is None:
+        jobs = mem.alloc(ids.size * 8)
+        original = mem.buf(values)
+        activation = mem.alloc(values.nbytes) if packed else original
+    else:
+        jobs, original, activation = reuse
+        mem.put(original, values)
     params = struct.pack('<QQI', src, jobs, ids.size)
     gx, gy = ids.size//4, 1
-    original = activation = mem.buf(values)
     if packed:
-        activation = mem.alloc(values.nbytes)
         gy += (values.size + gx*512 - 1)//(gx*512)
         params += struct.pack('<II4xQQ', gx, values.size//4, original, activation)
     k.launch('k_q4_moe_group', (gx, gy), 128, params, mem, regs=27, shmem=1024)
@@ -79,7 +83,7 @@ def schedule(k, mem, ids, src, values):
     return jobs, original, activation
 
 
-def check(k, ids, tile, width=2048, hidden=512, experts=256):
+def check(k, ids, tile, width=2048, hidden=512, experts=256, previous=None):
     n, topk = ids.shape
     blocks = width // 256
     stride = blocks * 136
@@ -89,7 +93,11 @@ def check(k, ids, tile, width=2048, hidden=512, experts=256):
     rng = np.random.default_rng(528*n + tile)
     src = m.buf(ids)
     values = rng.standard_normal((n, width)).astype('<f4')
-    jobs, original, m.act = schedule(k, m, ids, src, values)
+    reuse = None
+    if previous is not None:
+        old = np.full((len(previous), width), np.nan, '<f4')
+        reuse = schedule(k, m, previous, m.buf(previous), old)
+    jobs, original, m.act = schedule(k, m, ids, src, values, reuse)
     m.weights = [m.alloc(m.experts * m.stride) for _ in range(2)]
     m.end = m.act + n * m.vector
     sup, ref = (m.buf(np.full((ids.size, hidden), np.nan, '<f4')) for _ in range(2))
@@ -169,11 +177,14 @@ if __name__ == '__main__':
     many = np.tile(np.arange(8, dtype='<u4'), (15, 1))
     many[::2, 7] = 255
     check(kernels, many, 63)
+    full_decode = np.vstack((many, many[0]))
+    check(kernels, full_decode, 127)
+    check(kernels, pp8[[7, 1, 4]], 0, previous=full_decode)
 
     # Unequal hidden and input widths, odd block count and a partial CTA.
     check(kernels, np.tile(np.arange(4, dtype='<u4'), (3, 1)), 16, 768, 66, 32)
     check(kernels, np.tile(np.arange(16, dtype='<u4'), (2, 1)), 31, 1024, 128, 64)
-    # Largest dispatch the host accepts: 15 rows, 16 routes per row.
+    # Largest short prefill: 15 rows, 16 routes per row.
     full = np.tile(np.arange(16, dtype='<u4'), (15, 1))
     full[:, -1] = 255
     check(kernels, full, 7, 256, 32)

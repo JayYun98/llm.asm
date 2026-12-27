@@ -5,6 +5,8 @@ import struct
 import subprocess
 import sys
 
+from wide_moe import check_moe
+
 
 def u32(data, off):
     return struct.unpack_from('<I', data, off)[0]
@@ -315,6 +317,7 @@ if __name__ == '__main__':
     kernels = {pc: name for name, pc in symbols.items() if name.startswith('k_') and '.' not in name}
 
     record = '<Q6I256s'
+    check_moe(binary.parent, read_symbols, record)
     park_suite()
     # Non-contiguous 4 and 8, full 16, mixed attention lengths,
     # geometry refresh, cached replay, and cancellation down to idle.
