@@ -440,8 +440,7 @@ slot_begin:
     jc slot_reject
     mov rdx,[processed]
     mov rax,[slot_quota]
-%endif
-%ifdef Q4_BATCH_WIDE
+%elifdef Q4_BATCH_WIDE
     ; The dense plan has no per-slot sparse index. The final output
     ; is never fed back, so at most rcx-1 KV rows will be read.
     cmp byte [q4_has_indexer],0

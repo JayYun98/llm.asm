@@ -2817,7 +2817,11 @@ KERNEL k_rmsnorm_swiglu_heads
 %macro WIDE_ATTN_FETCH 2
     S_IMAD_WIDE_U32_I R4, %1, 64, R4, CTRL_WAIT(7, 6)
     S_LDG_E_64 %2, R4, 0, CTRL_WR(0, 1)           ; state
+%ifdef Q4_BLOCKS
+    S_LDG_E_64 (%2+4), R4, 16, CTRL_WR(1, 1)     ; K table, V follows at +2048
+%else
     S_LDG_E_128 (%2+4), R4, 16, CTRL_WR(1, 1)     ; K, V
+%endif
     S_LDG_E %1, R4, 32, CTRL_WR(2, 2)             ; dense row
     S_MOV_R R4, %2, CTRL_WAIT(7, 1)
     S_MOV_R R5, (%2+1), CTRL_ALU(6)
@@ -3079,8 +3083,10 @@ KERNEL %1
     S_MOV_C0            R4, 0x170, CTRL_ALU(1)          ; sv_in_va
     S_MOV_C0            R5, 0x174, CTRL_ALU(1)
 %ifdef WIDE_ATTN_ROW
+%ifndef Q4_BLOCKS
     S_MOV_R             R6, R46, CTRL_ALU(1)
     S_MOV_R             R7, R47, CTRL_ALU(4)
+%endif
 %else
     S_MOV_C0            R6, 0x188, CTRL_ALU(1)          ; v_cache_va
     S_MOV_C0            R7, 0x18c, CTRL_ALU(4)
@@ -3098,8 +3104,13 @@ KERNEL %1
 %ifdef Q4_BLOCKS
     S_SHF_R_U32_I       R34, R20, 8, CTRL_ALU(1)
     S_LOP3_I            R20, R20, 255, LOP3_AND, CTRL_ALU(6)
+%ifdef WIDE_ATTN_ROW
+    S_IMAD_WIDE_U32_I   R34, R34, 8, R44, CTRL_ALU(6)
+    S_LDG_E_64          R6, R34, 2048, CTRL_WR(4, 4)
+%else
     S_IMAD_WIDE_U32_I   R34, R34, 8, R6, CTRL_ALU(6)
     S_LDG_E_64          R6, R34, 0, CTRL_WR(4, 4)
+%endif
     S_NOP               CTRL_WAIT(16, 1)
 %endif
     S_IMAD_R            R20, R20, R17, RZ, CTRL_ALU(6)
@@ -3241,10 +3252,12 @@ KERNEL %1
 
     ; k_ptr = k_cache + warp*kv_tok_bytes + (kh*hdim + lane*4)*4
 %ifdef WIDE_ATTN_ROW
+%ifndef Q4_BLOCKS
     S_MOV_R             R4, R60, CTRL_ALU(1)
     S_MOV_R             R5, R61, CTRL_ALU(1)
     S_MOV_R             R6, R62, CTRL_ALU(1)
     S_MOV_R             R7, R63, CTRL_ALU(1)
+%endif
 %else
     S_MOV_C0            R4, 0x168, CTRL_ALU(1)
     S_MOV_C0            R5, 0x16c, CTRL_ALU(1)
@@ -3263,10 +3276,15 @@ KERNEL %1
     S_LOP3_I            R18, R8, 255, LOP3_AND, CTRL_ALU(6)
     S_ISETP_U32_I       CMP_LT, P0, R18, (4+28*%4), CTRL_YLD(13)
     S_BRA               %%mapped, PRED_NP0, CTRL_ALU(5)
+%ifdef WIDE_ATTN_ROW
+    S_SHF_R_U32_I       R18, R8, 8, CTRL_ALU(6)
+    S_IMAD_WIDE_U32_I   R50, R18, 8, R60, CTRL_ALU(6)
+%else
     S_MOV_C0            R50, 0x168, CTRL_ALU(1)
     S_MOV_C0            R51, 0x16c, CTRL_ALU(1)
     S_SHF_R_U32_I       R18, R8, 8, CTRL_ALU(6)
     S_IMAD_WIDE_U32_I   R50, R18, 8, R50, CTRL_ALU(6)
+%endif
     S_LDG_E_64          R4, R50, 0, CTRL_WR(1, 1)
     S_LDG_E_64          R6, R50, 2048, CTRL_WR(2, 4)
     S_IMAD_WIDE_U32_I   R4, R49, 1, R4, CTRL_WAIT(6, 1)

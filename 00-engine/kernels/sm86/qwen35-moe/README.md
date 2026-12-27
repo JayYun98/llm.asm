@@ -639,9 +639,9 @@ still visits individual rows. The plan cache uses membership and attention
 geometry. Layout or capacity mismatches retain the private chain.
 
 `Q4_BATCH_WIDE` enables the full plan, including the cache, reductions,
-recurrent state, attention and QKV projections. It requires `Q4_MIXED`,
-contiguous K/V planes and synchronous submission. It cannot be built
-with `Q4_BLOCKS`, `Q4_SLOT_ASYNC` or `GSQ_MMQ`. Leave
+recurrent state, attention and QKV projections. It requires `Q4_MIXED`
+and synchronous submission. KV is contiguous by default. Add `Q4_BLOCKS`
+for paged KV. Wide plans do not support `Q4_SLOT_ASYNC` or `GSQ_MMQ`. Leave
 `Q4_BATCH_TRACE` off for timings. With an indexed model, BEGIN rejects
 requests needing more than 2,051 KV rows; the dense plan does not
 maintain a private sparse index for each row. The shared projection path requires
@@ -721,6 +721,23 @@ pp512 crosses the boundary without switching attention algorithms.
 Run `make test-block-attention` for a bitwise comparison of the contiguous
 and paged kernels on shuffled physical pages. It covers FP16 and FP32
 prefill and vector and striped decode without a GPU.
+
+### Paged KV for wide attention
+
+With `Q4_BATCH_WIDE` and `Q4_BLOCKS`, RoPE stores and attention reads
+use each slot's K/V page tables. Add `Q4_RADIX` to share prefixes.
+Before the scheduler queues a row, it copies a shared partial block
+to a private block. Cached plans read the updated table on each step.
+
+On Linux x86-64, `make test-wide-plan` checks both contiguous and paged
+submissions. To compare paged kernels with flat KV in the SASS emulator:
+
+```sh
+flags="-DQ4_MIXED -DQ4_HTTP -DQ4_BATCH_WIDE -DQ4_BLOCKS -DQ4_RADIX"
+make BUILD=build/flat SASS_DEFINES="" build/flat/kernels.o
+make BUILD=build/wide-paged SASS_DEFINES="$flags" build/wide-paged/kernels.o
+python3 -B tests/test_blocks.py build/flat build/wide-paged
+```
 
 ### PagedAttention and the slot radix cache
 

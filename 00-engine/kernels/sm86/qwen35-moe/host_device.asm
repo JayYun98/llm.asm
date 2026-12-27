@@ -3,9 +3,6 @@
 %ifdef GSQ_MMQ
     %fatal "Q4_BATCH_WIDE does not support GSQ_MMQ"
 %endif
-%ifdef Q4_BLOCKS
-    %fatal "Q4_BATCH_WIDE requires contiguous KV; omit Q4_BLOCKS"
-%endif
 %define ATTN_TABLE_BYTES (64*1024)
 %ifndef Q4_MIXED
     %fatal "Q4_BATCH_WIDE requires Q4_MIXED"

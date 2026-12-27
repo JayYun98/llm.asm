@@ -645,6 +645,10 @@ class Cta:
                 y = np.sqrt(x)
             elif m[0] == "TANH":
                 y = np.tanh(x)
+            elif m[0] == "SIN":
+                y = np.sin(2 * np.pi * x)
+            elif m[0] == "COS":
+                y = np.cos(2 * np.pi * x)
             else:
                 raise NotImplementedError(ins.text)
         self.setf(w, o[0], y, g)

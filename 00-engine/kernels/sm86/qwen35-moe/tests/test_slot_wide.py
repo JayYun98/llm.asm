@@ -343,3 +343,6 @@ if __name__ == '__main__':
     assert run(0x8092, [None], limit=total) == [total]
     run(0x8092, [None, None, 4, None], limit=total - 1, fallback=(0, 1))
     print('FP32, cancel, reorder, layout/IMMA fallback, OOM, exact pool, overflow and recovery: OK')
+
+    from wide_paged import check_paged
+    check_paged(binary, read_symbols)
