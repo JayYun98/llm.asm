@@ -260,6 +260,8 @@ test-block-attention:
 	$(MAKE) BUILD=$(BUILD)/flat SASS_DEFINES="" $(BUILD)/flat/kernels.o
 	$(MAKE) BUILD=$(BUILD)/blocks SASS_DEFINES="-DQ4_BLOCKS" $(BUILD)/blocks/kernels.o
 	python3 -B tests/test_blocks.py $(BUILD)/flat $(BUILD)/blocks
+	$(MAKE) BUILD=$(BUILD)/wide-paged SASS_DEFINES="-DQ4_MIXED -DQ4_HTTP -DQ4_BATCH_WIDE -DQ4_BLOCKS -DQ4_RADIX" $(BUILD)/wide-paged/kernels.o
+	python3 -B tests/test_blocks.py $(BUILD)/flat $(BUILD)/wide-paged
 
 .PHONY: test-gguf-ple
 test-gguf-ple: tests/test_gguf_ple.asm gguf_qwen35.asm | $(BUILD)
