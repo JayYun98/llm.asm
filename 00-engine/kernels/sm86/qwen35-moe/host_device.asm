@@ -2,10 +2,10 @@
 %ifndef Q4_BATCH_WIDE
     %fatal "Q4_WIDE_INDEXED requires Q4_BATCH_WIDE"
 %elifdef PAGED_KV
-    %fatal "Q4_WIDE_INDEXED requires contiguous KV"
-%elifdef Q4_BLOCKS
-    %fatal "Q4_WIDE_INDEXED requires contiguous KV"
+    %fatal "Q4_WIDE_INDEXED does not support PAGED_KV"
 %endif
+%elifdef Q4_BLOCKS
+%define Q4_DENSE_BLOCKS
 %endif
 %ifdef Q4_WIDE_MOE
 %ifndef Q4_BATCH_WIDE

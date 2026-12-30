@@ -7092,7 +7092,7 @@ emit_one_layer:
 
 .fa_attn_dec:
 %ifndef SASS_SM120
-%ifndef Q4_BLOCKS
+%ifndef Q4_DENSE_BLOCKS
 %ifndef GSQ_MMQ
     cmp byte [q4_step_sparse],0
     je .fa_not_gqa8

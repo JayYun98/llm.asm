@@ -12,7 +12,7 @@
 %include "main.asm"
 %undef sb_release
 %include "tests/wide_park_fixture.inc"
-%ifdef Q4_RADIX
+%ifdef Q4_BLOCKS
 %include "tests/wide_radix_fixture.inc"
 %endif
 
@@ -31,7 +31,11 @@ align 16
 %ifdef Q4_WIDE_INDEXED
 TENSOR idx_k,2048,128,8,2176
 TENSOR idx_q,2048,512,8,2176
-idx_lengths: dd 2049,2050,2051,4095,8191,11,17,35,51,101,103,105,107,109,111,4096
+%define TEST_SEQ 16640
+%define TEST_POOLS 4224
+idx_lengths: dd 2049,2050,2051,4095,8191,11,17,35,51,101,103,105,107,109,16383,2051
+%else
+%define TEST_SEQ 2048
 %endif
 TENSOR emb_w,2048,248320,8,2176
 TENSOR head_w,2048,248320,14,1680
@@ -77,9 +81,9 @@ test_pool: resb HOST_QMDS*1024
 test_ctrl: resb 65536
 test_states: resb SLOT_MAX*256
 replacement: resb 256
-test_ple: resb SLOT_MAX*8192
-test_rope: resb SLOT_MAX*1024
-test_prompt: resd 8448
+test_ple: resb (SLOT_MAX+6)*8192
+test_rope: resb (SLOT_MAX+6)*1024
+test_prompt: resd TEST_SEQ
 options: resd 4
 record_count: resd 1
 record_live: resd 1
@@ -133,11 +137,9 @@ check_slot_wide:
     movzx eax,byte [options+5]
     call slot_set_count
     mov dword [prefill_limit],512
+    mov qword [max_seq],TEST_SEQ
 %ifdef Q4_WIDE_INDEXED
-    mov qword [max_seq],8448
     mov byte [q4_has_indexer],1
-%else
-    mov qword [max_seq],2048
 %endif
     mov qword [nlayer],40
     mov qword [nlinear],30
@@ -282,7 +284,7 @@ check_slot_wide:
     call qwen4_alloc
 %endif
     mov edx,[max_seq]
-    mov edi,SLOT_MAX*8448/16
+    mov edi,SLOT_MAX*TEST_SEQ/16
     mov esi,[slot_count]
     mov ecx,1
     xor r8d,r8d
@@ -338,11 +340,12 @@ check_slot_wide:
     add rax,1<<23
     loop .history
     mov [s_ple_hist],rax
-%ifdef Q4_RADIX
-    call test_shared_tail
-    jmp .admit
+%ifdef Q4_BLOCKS
+    call test_setup_table
 %endif
-%ifdef Q4_WIDE_INDEXED
+%ifdef Q4_DENSE_BLOCKS
+    call test_shared_tail
+%elifdef Q4_WIDE_INDEXED
     mov eax,[idx_lengths+rbx*4]
     cmp dword [options+8],28
     jne .admit
@@ -384,6 +387,11 @@ check_slot_wide:
     jmp slot_done
 
 .admit_slot:
+%ifdef Q4_WIDE_INDEXED
+%ifdef Q4_BLOCKS
+    call test_indexed_pages
+%endif
+%endif
     mov [position],rax
     call build_decode_graph
 .history_ready:
@@ -435,23 +443,37 @@ replace_after_release:
 
 global __wrap_gpu_alloc
 __wrap_gpu_alloc:
-%ifdef Q4_RADIX
+%ifdef Q4_BLOCKS
     cmp edi,40*4096
     je test_table_alloc
     cmp rdi,[kv_bytes_block]
     je test_block_alloc
+%ifdef Q4_RADIX
+%ifdef Q4_WIDE_INDEXED
+    cmp edi,8192*40+10*(CHUNK+CHUNK/4)*256
+    jne .other
+    mov eax,0x70000000
+    cmp qword [radix_edges+kedge.state],0
+    je .oom
+    xor eax,eax
+    ret
+.other:
+%else
     xor eax,eax
     cmp edi,8192*40
     je .oom
-%elifdef Q4_WIDE_INDEXED
+%endif
+%endif
+%endif
+%ifdef Q4_WIDE_INDEXED
     test esi,8
     jnz .graph
     mov rax,0x500000000
     cmp qword [q4_idx_state_bytes],0
     je .scratch
     ; All ten indexed layers need raw and pooled FP16 keys per slot.
-    %assign IDX_SCRATCH (CHUNK*4*(128+512+2176+512)+(CHUNK/8)*4*(4096*2+1))
-    imul edx,[slot_count],10*(8448+2176)*256
+    %assign IDX_SCRATCH (CHUNK*4*(128+512+TEST_POOLS+512)+(CHUNK/8)*4*(4096*2+1))
+    imul edx,[slot_count],10*(TEST_SEQ+TEST_POOLS)*256
     add edx,IDX_SCRATCH
     cmp rdi,rdx
     jne usage_error
@@ -568,10 +590,26 @@ __wrap_gpu_submit_compute:
     lea rsi,[rbx+0x2e0]
     mov ecx,16
     rep movsq
-%ifdef Q4_RADIX
+%ifdef Q4_BLOCKS
+%ifdef Q4_WIDE_INDEXED
+    cmp qword [rbx+192],k_qk_norm_rope_kv_half
+    jne .next
+    mov rsi,[rbx+0x260+72]
+    mov edx,[rsi+4]
+    mov [rdi-128],edx
+    shr edx,8
+    mov rsi,[rbx+0x260+32]
+    mov rax,[rsi+rdx*8]
+    mov [rdi-120],rax
+    mov rax,[rsi+rdx*8+2048]
+    mov [rdi-112],rax
+    mov rax,[rsi+7*8]
+    mov [rdi-104],rax
+%else
     cmp qword [rbx+192],k_qk_rope_wide
     jne .next
     call test_capture_pages
+%endif
 .next:
 %endif
 %endif
