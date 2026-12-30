@@ -169,7 +169,11 @@ wide_init:
     test eax,eax
     jz .done
 %ifdef Q4_RAGGED_PREFILL
+    ; Split before the first position-dependent GDN operation.
+    cmp qword [layers+QKV],0
+    je .not_gdn
     mov byte [ragged_enabled],1
+.not_gdn:
     cmp dword [slot_count],4
     jb .done
 %endif

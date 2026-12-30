@@ -659,16 +659,17 @@ the checked hybrid layer and tensor layouts. Layer counts come from GGUF.
 Add `-DQ4_RAGGED_PREFILL` to the wide build. The assembler rejects
 `PAGED_KV` and `Q4_BLOCKS` (including `Q4_RADIX`). In a STEP, consecutive
 ready prefill chunks of at least 16 tokens each can share embedding,
-broadcast and the first layer's HC normalization, Down and injection
-projections. The worker packs whole chunks with no padding, up to
+broadcast, the first HC mixer and the first GDN QKV and Z projections. The worker packs whole chunks with no padding, up to
 256 tokens within the current prefill budget. Smaller chunks keep
 their original GEMV path. The shared prefix uses the wide model
 layout checks and works with two or more configured slots.
 
-Each request resumes at HC Up with its own slice and batch length.
+A separate length record describes the packed rows to the GPU. Each
+request resumes before alpha/beta with its own activation slice and
+batch length. A first layer without GDN keeps the private path.
 Attention, recurrent state, PLE history, positions and head selection
 remain private. Add `-DQ4_BATCH_TRACE` to log
-`Q4_RAGGED_PREFILL packed HC` after each completed group.
+`Q4_RAGGED_PREFILL packed HC + GDN QKV/Z` after each completed group.
 `make test-wide-plan` checks the submitted projections and slot views.
 
 #### Group IQ4_XS experts across live rows

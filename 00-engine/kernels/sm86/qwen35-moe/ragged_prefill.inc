@@ -9,7 +9,7 @@ ragged_chunk: resq 1
 ragged_enabled: resb 1
 %ifdef Q4_BATCH_TRACE
 section .rodata
-ragged_message: db 'Q4_RAGGED_PREFILL packed HC',10
+ragged_message: db 'Q4_RAGGED_PREFILL packed HC + GDN QKV/Z',10
 .length equ $-ragged_message
 %endif
 section .text
@@ -23,6 +23,19 @@ section .text
     shl rax,5
     %1 [sR],rax
     %1 [sR_norm],rax
+    ; Layer zero writes all rows in one projection. Later layers must
+    ; never reuse another request's yet-to-be-consumed activations.
+    mov rcx,[ragged_offset]
+    shl rcx,2
+    mov rax,[dim]
+    imul rax,rcx
+    %1 [sx_norm],rax
+    mov rax,[convwidth]
+    imul rax,rcx
+    %1 [sqkv],rax
+    mov rax,[valuewidth]
+    imul rax,rcx
+    %1 [sz],rax
 %endmacro
 
 ragged_forward:

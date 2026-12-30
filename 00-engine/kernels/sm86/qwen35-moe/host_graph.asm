@@ -5799,6 +5799,14 @@ emit_forward_layers:
     cmp qword [ragged_offset],0
     jne .emb_q35
     mov [batch],rax
+    ; K-quant kernels dereference state[8] after the CPU emits the whole
+    ; graph. Use the spare half of this slot's 256-byte state record, so
+    ; the two lengths remain valid at the same time.
+    add qword [state_va],128
+    mov rcx,[state_va]
+    mov dword [rcx+4],0
+    mov [rcx+8],eax
+    sfence
 .ordinary:
 %endif
     call emit_embed
@@ -5868,6 +5876,13 @@ emit_one_layer:
     BODY_JOIN ple,.ple_slot
 %endif
 .q4_no_ple:
+%ifdef Q4_RAGGED_PREFILL
+    cmp qword [ragged_chunk],0
+    je .project
+    cmp qword [ragged_offset],0
+    jne .dn_after_z
+.project:
+%endif
     mov rdi,[sR]
     mov rsi,[r13+HC_AN]
     mov rdx,[r13+HC_AD]
@@ -6052,6 +6067,21 @@ emit_one_layer:
     xor r9d,r9d
     call emit_fast_gemv
 .dn_after_z:
+%ifdef Q4_RAGGED_PREFILL
+    mov rax,[ragged_chunk]
+    test eax,eax
+    jz .separate
+    mov [batch],rax
+    mov qword [ragged_chunk],0
+    cmp qword [ragged_offset],0
+    jne .reset_quant
+    sub qword [state_va],128
+.reset_quant:
+    ; Do not reuse a packed quantization for per-request alpha/beta.
+    mov qword [imma_input],0
+    mov qword [decode_q_input],0
+.separate:
+%endif
 %ifdef SASS_SM120
 %ifndef NO_P20_AB_FUSE
     ; P20: alpha and beta as one M = 2 Hv GEMM into sab; the WY gates kernel reads
