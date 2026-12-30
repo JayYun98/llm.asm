@@ -601,7 +601,7 @@ frame = struct.pack("<III", 10, slot, len(payload)) + payload
 
 Use a u32 seed and K, a positive finite FP32 temperature and FP32 P in
 [0, 1]. K=0 keeps the full vocabulary. BEGIN, BEGIN_SEEDED and opcode 6
-restore CLI defaults. HTTP stays greedy.
+restore CLI defaults. For HTTP, see [Slot HTTP](#slot-http).
 
 Each slot keeps private logits (4 MiB) so sampled decode rows can link.
 For K=2..4, at least four logits, repeat penalty 1 and temperatures in
@@ -618,11 +618,30 @@ Run `make test-gpu-sample` for the assembled SM86 reductions and draws.
 Add `-DQ4_HTTP` to enable a piece stream with per-request limits for
 a local serving process. No HTTP server is required to use the protocol.
 
-The parent supplies `--slot-http --no-think`. A custom parent can set
-`--slots` as above. The bundled HTTP server drives two slots.
+The parent supplies `--slot-http --no-think` for greedy generation.
+The [HTTP server](../../../runtime/http-server/README.md#continuous-batching-for-slot-completions)
+uses two slots by default and forwards the configured `--slots` count.
 The separate `--slot-stream` protocol still returns token IDs.
 Slot HTTP uses little-endian (operation, slot, byte count) u32 triples.
 BEGIN (1) adds a u32 generation limit (1 to 2048) followed by the counted prompt.
+
+For per-request sampling, add `-DQ4_SLOT_SAMPLE -DQ4_SLOT_TOPK` to
+`-DQ4_MIXED -DQ4_HTTP` and replace `--slot-http` with `--slot-http-sampling`.
+Leave CLI temperature at zero. BEGIN (1) stays greedy. BEGIN_SAMPLE (11)
+counts every payload byte, including the limit and the same distribution
+used by BEGIN_TOPK (10) on the ID stream:
+
+```python
+payload = struct.pack("<IIfIf", limit, seed, temperature, k, p) + prompt
+frame = struct.pack("<III", 11, slot, len(payload)) + payload
+```
+
+Use a limit of 1–2048, a u32 seed, FP32 temperature in (0, 2], K in
+1–4, FP32 P in [0, 1], and a nonempty prompt. Both BEGIN forms reset
+the slot's sampling state on admission and use the same ACK.
+The decode graph keeps the greedy argmax for rows without a device draw.
+K=1 uses the host sampler.
+
 STEP (2) runs one scheduler round; CANCEL (3) releases one. Both have
 zero byte count. Replies reuse the 16-byte header from engine ABI v1:
 TOKEN has the slot index as ID and one decoded piece as payload.

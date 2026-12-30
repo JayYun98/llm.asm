@@ -63,6 +63,17 @@ _start:
     sete al
     inc al
     mov [slots_on],al
+%ifdef Q4_SLOT_TOPK
+    mov rdi,[rsp+16]
+    mov esi,slot_http_sample_opt
+    call str_eq
+    mov [slot_http_sampling],al
+    test eax,eax
+    jz .args
+    ; Force the real host fallback over the fixture's known logits.
+    mov dword [repeat_penalty],__?float32?__(2.0)
+.args:
+%endif
     lea rbx,[rsp+24]
 .option:
     mov rdi,[rbx]

@@ -36,6 +36,13 @@ def check_slot_topk(obj):
         assert (actual, rng) == ((-1, seed) if retry else (want, nxt)), (actual, want, k, p, seed)
         return actual
 
+    # A reused HTTP graph must preserve the ordinary argmax and skip RNG.
+    mem.write(state + 12, struct.pack("<I", 127))
+    mem.write(state + 128, struct.pack("<QI", 43, 0))
+    kernels.launch("k_slot_draw", (1,), 256, params, mem, regs=40)
+    assert struct.unpack("<I", mem.read(state + 12, 4)) == (127,)
+    assert struct.unpack("<Q", mem.read(state + 128, 8)) == (43,)
+
     assert {draw(4, 1., 2., seed) for seed in range(1, 13)} == set(ids)
     draw(2, 0.5, 1., 43, retry=True)
     draw(2, 0.49, 1., 43)

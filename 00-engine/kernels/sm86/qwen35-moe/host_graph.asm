@@ -9333,8 +9333,21 @@ emit_slot_topk:
 
 emit_argmax:
 %ifdef Q4_SLOT_TOPK
+%ifdef Q4_HTTP
+    cmp byte [slot_http_sampling],0
+    je .stream
+    ; Prefill knows the current policy. The baked decode graph survives
+    ; reuse: keep the greedy winner unless state+136 enables a GPU draw.
+    mov rax,[target_pool]
+    cmp rax,[dec_pool]
+    jne .policy
+    call .ordinary
+    jmp emit_slot_topk
+.stream:
+%endif
     cmp byte [slots_on],1
     jne .ordinary
+.policy:
     cmp dword [temperature],0
     jne emit_slot_topk
 .ordinary:

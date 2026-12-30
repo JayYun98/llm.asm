@@ -273,11 +273,20 @@ slot_read:
     js usage_error
 %ifdef Q4_SLOT_SAMPLE
 %ifdef Q4_SLOT_TOPK
+%ifdef Q4_HTTP
+    cmp byte [slot_http_sampling],0
+    je .stream
+    cmp dword [slot_req],11
+    je slot_http_sample
+    jmp .plain
+.stream:
+%endif
     cmp dword [slot_req],10
     je slot_begin_topk
 %endif
     cmp dword [slot_req],4
     je slot_seeded_begin
+.plain:
 %endif
     cmp dword [slot_req],1
     je slot_begin
@@ -357,6 +366,7 @@ slot_policy_begin:
 slot_begin_topk:
     cmp dword [slot_defaults],0
     je slot_discard
+.read:
     cmp dword [slot_req+8],16
     jbe slot_discard
     sub dword [slot_req+8],16
@@ -371,7 +381,19 @@ slot_begin_topk:
     jae slot_discard
     cmp dword [slot_distribution+12],0x3f800000
     ja slot_discard
+%ifdef Q4_HTTP
+    cmp dword [slot_req],11
+    jne slot_begin
+    cmp dword [slot_distribution+4],0x40000000
+    ja slot_discard
+    mov eax,[slot_distribution+8]
+    dec eax
+    cmp eax,4
+    jae slot_discard
+    jmp slot_begin.length
+%else
     jmp slot_begin
+%endif
 %endif
 slot_seeded_begin:
     cmp dword [temperature],0
@@ -536,8 +558,13 @@ slot_begin:
     mov edi,temperature
     mov ecx,3
     rep movsd
+%ifdef Q4_HTTP
+    cmp dword [slot_req],11
+    je .distribution
+%endif
     cmp dword [slot_req],10
     jne .default_policy
+.distribution:
     mov eax,[slot_distribution]
     mov [slot_begin_seed],eax
     mov eax,[slot_distribution+4]

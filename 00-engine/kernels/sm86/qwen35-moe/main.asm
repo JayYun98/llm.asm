@@ -234,6 +234,9 @@ usage: db 'qwen35 -m MODEL --gpu N [-p TEXT | --chat | --token ID | --input-ids 
 %ifdef Q4_SLOT_SAMPLE
 %ifdef Q4_SLOT_TOPK
     db '  Slot sampling: --slot-stream --temp T [--top-k K] [--top-p P] [--seed N]',10
+%ifdef Q4_HTTP
+    db '  HTTP sampling: --slot-http-sampling [--slots N] [--slot-trace]',10
+%endif
 %else
     db '  Slot sampling: --slot-stream --temp T --top-k 2 [--top-p 1] [--seed N]',10
 %endif
@@ -334,6 +337,9 @@ _start:
     OPTION slot_trace_opt,.slot_trace
 %ifdef Q4_HTTP
     OPTION slot_http_opt,.slot_http
+%ifdef Q4_SLOT_TOPK
+    OPTION slot_http_sample_opt,.slot_http_sample
+%endif
 %endif
 %endif
 %ifdef GSQ_MMQ
@@ -477,11 +483,25 @@ _start:
     jmp .options
 %ifdef Q4_MIXED
 %ifdef Q4_HTTP
+%ifdef Q4_SLOT_TOPK
+.slot_http_sample:
+    mov byte [slot_http_sampling],1
 .slot_http:
+    cmp byte [slots_on],0
+    jne usage_error
+%else
+.slot_http:
+%endif
     mov byte [slots_on],2
     jmp .no_mtp
 %endif
 .slots:
+%ifdef Q4_SLOT_TOPK
+%ifdef Q4_HTTP
+    cmp byte [slots_on],0
+    jne usage_error
+%endif
+%endif
     mov byte [slots_on],1
     jmp .no_mtp
 .slot_count:
