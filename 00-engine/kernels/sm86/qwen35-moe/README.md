@@ -819,6 +819,18 @@ let other requests finish or cancel one and retry. CANCEL also works on
 the suspended slot. The parent controls fairness and must eventually
 resume or cancel it. HTTP rejects these commands.
 
+To let the worker choose a donor, use opcode 14 with the same prompt
+bytes and generation limit as BEGIN (1). The worker tries normal admission
+first. If it lacks page credits, it picks the finished-prefill decoder
+with the fewest mapped pages whose release covers the entire shortfall.
+A full page still held by another live request cannot pay that debt.
+
+The donor stays in the live mask. New admissions wait outside the worker
+(they receive a rejection) until it can restore the donor privately.
+The worker retries the restore before acknowledging each command, including
+a borrower cancellation. Keep stepping the borrower or cancel it. A loan
+that needs more than one donor is rejected.
+
 Only one decoder can be suspended at a time. The first suspend allocates
 one reusable host buffer bounded by a context, the pool and 256 MiB.
 Oversized snapshots or host allocation failure reject the request to

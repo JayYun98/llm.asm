@@ -203,6 +203,22 @@ def preempt(reference, tight, args):
     raw, _ = exchange(tight, tx, args)
     assert parse(raw)[5:7] == [({}, 0), ({reject: 0}, 0)]
     assert parse(raw)[-3:] == [({}, 2), ({}, 2), ({}, 0)]
+    auto = struct.pack('<I', 14) + b[4:]
+    tx = a + step * 4 + auto + step * 32
+    raw, log = exchange(tight, tx, args)
+    rows = parse(raw)
+    assert rows[6] == ({}, 3) and rows[-1] == ({}, 0)
+    assert events(log).count(b'suspend') == events(log).count(b'resume') == 1
+    for slot, request in enumerate((a, b)):
+        cold, _ = exchange(reference, request + step * 18, args)
+        assert [r[slot] for r, _ in rows if slot in r] == [
+            r[slot] for r, _ in parse(cold) if slot in r]
+    raw, log = exchange(tight, a + step * 4 + auto + cancel(1) + step, args)
+    assert 0 in parse(raw)[-1][0] and b'resume' in events(log)
+    oversized = struct.pack('<I', 14) + begin(1, b'x' * 900)[4:]
+    raw, log = exchange(tight, a + step * 4 + oversized + step, args)
+    assert parse(raw)[-2] == ({reject: 1}, 1) and b'suspend' not in events(log)
+    print('Automatic preemption: pressure, ID parity, cancellation, infeasible loan passed')
     print('KV preemption: eviction, retry, cancellation and restored IDs passed')
 
 

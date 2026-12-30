@@ -252,6 +252,10 @@ slot_read:
 %endif
     cmp dword [slot_req],1
     je slot_begin
+%ifdef Q4_RADIX
+    cmp dword [slot_req],14
+    je slot_begin
+%endif
     cmp dword [slot_req],5
     je slot_ready
     cmp dword [slot_req],6
@@ -438,7 +442,18 @@ slot_begin:
 .reserve:
 %endif
 %endif
+    ; A new borrower must not keep an evicted decoder parked forever.
+    cmp dword [slot_auto],0
+    jne .blocked
     call radix_admit
+    jnc .reserved
+    cmp dword [slot_req],14
+    jne .blocked
+    call slot_lend
+    jmp .reserved
+.blocked:
+    stc
+.reserved:
 %else
     call kv_try_cover
 %endif
@@ -915,6 +930,7 @@ slot_emit:
 .retire:
 slot_release:
 %ifdef Q4_RADIX
+    btr [slot_auto],edi
     btr [slot_suspended],edi
 %endif
 %ifdef Q4_BUDGET
@@ -938,6 +954,15 @@ slot_release:
     ret
 
 slot_done:
+%ifdef Q4_RADIX
+    bsf edi,[slot_auto]
+    jz .ack
+    mov rax,[slot_swap_limit]
+    cmp [radix_credit],rax
+    jb .ack
+    call slot_load_pages
+.ack:
+%endif
     mov dword [slot_out],-1
     mov eax,[slot_live]
 %ifdef Q4_HTTP
