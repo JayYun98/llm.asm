@@ -1,6 +1,7 @@
 """Inspect the QMD chains sent by the real slot scheduler (mock driver)."""
 from collections import Counter
 from pathlib import Path
+import os
 import struct
 import subprocess
 import sys
@@ -137,6 +138,9 @@ def graph(data, ordered, tick, width, mode, tables, steps=None):
                 assert (u32(a, 28), u32(a, 32)) == (2048, 1680)
                 head = ptr(a, 0)
 
+    if 'wide_fence' in symbols and width:
+        winners.reverse()
+        logits.reverse()
     assert embeds == winners == states, (embeds, winners, states)
     assert len(logits) == n
     if not width:
@@ -225,6 +229,8 @@ def run(mask, commands, mode=0, limit=0, fallback=(), slots=16):
             if mode == 4 and width and packed is None:
                 packed = order
             bound = packed if width and packed else order
+            if 'wide_fence' in symbols and not width:
+                bound = order[::-1]  # private chain starts at the last slot
             graph(plans[16:size], bound, tick, width, mode, plans[size:end])
             plans = plans[end:]
             sizes.append(count)
@@ -317,6 +323,20 @@ if __name__ == '__main__':
     kernels = {pc: name for name, pc in symbols.items() if name.startswith('k_') and '.' not in name}
 
     record = '<Q6I256s'
+    if 'wide_fence' in symbols:
+        for mask in (0x8421, 0xc0ff, 0xffff):
+            run(mask, [None, None, 15, None])
+        run(0xfffe, [None, None], mode=4)
+        # Slot zero crosses the stripe threshold on its second step,
+        # invalidating the cached plan while the bake budget is clamped.
+        run(0xffff, [None, None], mode=4, fallback=(1,))
+        print('Async wide: per-slot releases, rotated membership and cancel passed')
+        sys.exit(0)
+    asynchronous = Path(os.path.relpath(binary.parent)) / 'stream'
+    subprocess.run(['make', '-s', f'BUILD={asynchronous}',
+                    'SASS_DEFINES=-DQ4_MIXED -DQ4_HTTP -DQ4_BATCH_WIDE -DQ4_SLOT_ASYNC',
+                    asynchronous / 'slot-wide'], check=True)
+    subprocess.run([sys.executable, '-B', __file__, asynchronous / 'slot-wide'], check=True)
     check_moe(binary.parent, read_symbols, record)
     park_suite()
     # Non-contiguous 4 and 8, full 16, mixed attention lengths,

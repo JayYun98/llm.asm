@@ -953,6 +953,16 @@ slot_queue_decode:
     inc dword [slot_queued]
     ret
 .submit:
+%ifdef Q4_BATCH_WIDE
+    cmp ecx,2                      ; queued peers, excluding this last row
+    jb .chain
+    cmp byte [body_enabled],0
+    je .chain
+    call submit_wide
+    jnc .completed
+    mov ecx,[slot_queued]
+.chain:
+%endif
 %ifdef Q4_SLOT_ASYNC
     ; The wire order is last row first. Keep each argmax's SYSMEMBAR
     ; release enabled, with increasing payloads on the shared semaphore.
@@ -984,17 +994,10 @@ slot_queue_decode:
     mov ecx,[slot_queued]
     mov [slot_inflight],ecx
     call slot_wait_row
-%else
 %ifdef Q4_BATCH_WIDE
-    cmp ecx,2                      ; queued peers, excluding this last row
-    jb .chain
-    cmp byte [body_enabled],0
-    je .chain
-    call submit_wide
-    jnc .completed
-    mov ecx,[slot_queued]
-.chain:
+.completed:
 %endif
+%else
     mov rdi,[slot_roots]
 %ifdef Q4_BATCH_HEAD
     cmp qword [batch_head_pool],0
@@ -1038,6 +1041,18 @@ slot_queue_decode:
     ret
 %ifdef Q4_SLOT_ASYNC
 slot_wait_row:
+%ifdef Q4_BATCH_WIDE
+    cmp dword [slot_inflight],-1
+    jne .private
+    mov edi,[slot_current]
+    mov rsi,[wide_fence+rdi*8]
+    cmp dword [slot_queued],0
+    je slot_drain
+    mov rdi,[ctrl]
+    add rdi,0x2000
+    jmp gpu_wait_u64
+.private:
+%endif
     mov ecx,[slot_queued]
     test ecx,ecx
     jz slot_drain
@@ -1055,6 +1070,11 @@ slot_drain:
     mov rsi,[sequence]
     call gpu_wait_u64
     mov ecx,[slot_inflight]
+%ifdef Q4_BATCH_WIDE
+    ; Wide plans have no private links to undo.
+    test ecx,ecx
+    js .clear
+%endif
 .restore:
     mov rdx,[slot_tails+rcx*8]
     and dword [rdx+QMD_DEP0_CTRL_OFF],~QMD_DEP0_LINK
@@ -1062,6 +1082,7 @@ slot_drain:
     jnz .restore
     sfence
     mov byte [dec_inv_all],1
+.clear:
     mov dword [slot_inflight],0
 .done:
     ret

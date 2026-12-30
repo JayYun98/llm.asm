@@ -425,6 +425,12 @@ __wrap_gpu_alloc:
 
 ; Follow the actual doorbell's dependency pointers. Write one
 ; record per reachable launch to stderr, then publish mock argmax results.
+%ifdef Q4_SLOT_ASYNC
+section .bss
+alignb 8
+test_release: resq SLOT_MAX
+section .text
+%endif
 global __wrap_gpu_submit_compute
 __wrap_gpu_submit_compute:
     push rbx
@@ -468,6 +474,21 @@ __wrap_gpu_submit_compute:
     cmp qword [rbx+192],k_argmax_fast_p2
     jne .dep
     mov rdx,[rbx+0x268]
+%ifdef Q4_SLOT_ASYNC
+    cmp dword [rbx+44],QMD_DW11_SYSMEMBAR
+    jne usage_error
+    cmp dword [rbx+100],QMD_REL0_FLAGS_64B
+    jne usage_error
+    cmp dword [rbx+96],test_ctrl+0x2000
+    jne usage_error
+    mov eax,edx
+    sub eax,test_states+12
+    shr eax,8
+    cmp eax,SLOT_MAX
+    jae usage_error
+    mov rcx,[rbx+104]
+    mov [test_release+rax*8],rcx
+%endif
     mov eax,[rdx-12]
     inc eax
     mov [rdx],eax
@@ -502,8 +523,13 @@ __wrap_gpu_submit_compute:
     jz .tail
     cmp eax,QMD_DEP0_LINK
     jne usage_error
+%ifdef Q4_SLOT_ASYNC
+    cmp qword [rbx+192],k_argmax_fast_p2
+    je .follow
+%endif
     cmp dword [rbx+100],0
     jne usage_error
+.follow:
     mov ebx,[rbx+QMD_DEP0_PTR_OFF]
     shl rbx,8
     jmp .walk
@@ -533,6 +559,19 @@ __wrap_gpu_submit_compute:
 
 global __wrap_gpu_wait_u64
 __wrap_gpu_wait_u64:
+%ifdef Q4_SLOT_ASYNC
+    cmp dword [slot_inflight],0
+    je .last
+    cmp dword [slot_queued],0
+    je .last
+    mov eax,[slot_current]
+    cmp [test_release+rax*8],rsi
+    jne usage_error
+    cmp [rdi],rsi
+    jb usage_error
+    ret
+.last:
+%endif
     cmp [rdi],rsi
     jne usage_error
 %ifdef Q4_RADIX

@@ -14,9 +14,6 @@
 %ifndef Q4_MIXED
     %fatal "Q4_BATCH_WIDE requires Q4_MIXED"
 %endif
-%ifdef Q4_SLOT_ASYNC
-    %fatal "Q4_BATCH_WIDE requires synchronous submission; omit Q4_SLOT_ASYNC"
-%endif
 %ifdef SASS_SM120
     %fatal "Q4_BATCH_WIDE requires SM86 or SM89"
 %endif

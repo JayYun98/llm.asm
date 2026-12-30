@@ -640,8 +640,15 @@ Layout or capacity mismatches retain the private chain.
 
 `Q4_BATCH_WIDE` enables the full plan, including the cache, reductions,
 recurrent state, attention and QKV projections. It requires `Q4_MIXED`
-and synchronous submission. KV is contiguous by default. Add `Q4_BLOCKS`
-for paged KV. Wide plans do not support `Q4_SLOT_ASYNC` or `GSQ_MMQ`. Leave
+and supports synchronous submission by default. Add `Q4_SLOT_ASYNC`
+for a completion signal after each winner. The graph runs the heads in
+reverse row order. Each reply waits on the signal for its own slot, even
+when a cached plan runs in a different order. The last reply drains the
+entire submission before any slot can be reused.
+
+KV is contiguous by default. Add `Q4_BLOCKS` for paged KV. Use
+`Q4_RADIX_ASYNC` with `Q4_BLOCKS` for shared tails and asynchronous
+completion. Wide plans do not support `GSQ_MMQ`. Leave
 `Q4_BATCH_TRACE` off for timings. With an indexed model, BEGIN rejects
 requests needing more than 2,051 KV rows; the dense plan does not
 maintain a private sparse index for each row. The shared projection path requires

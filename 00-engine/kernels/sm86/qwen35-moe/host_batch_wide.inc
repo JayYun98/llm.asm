@@ -147,6 +147,9 @@ wide_pool: resq 1
 wide_limit: resq 1
 batch_head_tail: resq 1
 wide_states: resq SLOT_MAX
+%ifdef Q4_SLOT_ASYNC
+wide_fence: resq SLOT_MAX
+%endif
 wide_offsets: resd SLOT_MAX
 wide_ids: resd SLOT_MAX
 wide_bound: resd SLOT_MAX
@@ -245,11 +248,47 @@ submit_wide:
 .submit:
     mov rax,[batch_head_tail]
     mov rsi,[sequence]
+%ifdef Q4_SLOT_ASYNC
+    ; Walk back from the last P2. Each winner has a P1/P2 pair.
+    ; Bind releases by slot, not scheduler row: cached order may differ.
+    mov ecx,[wide_live]
+%ifdef Q4_RADIX
+    ; COW may already have signaled one of the private reservations.
+    lea rsi,[rsi+rcx-1]
+    mov [sequence],rsi
+%endif
+    mov r8,[ctrl]
+    add r8,0x2000
+    shr r8,32
+    or r8d,QMD_REL0_FLAGS_64B
+    mov r9,[ctrl]
+    add r9,0x2000
+    xor edx,edx
+.release:
+    mov edi,[wide_bound+rdx*4]
+    mov [wide_fence+rdi*8],rsi
+    mov dword [rax+44],QMD_DW11_SYSMEMBAR
+    mov [rax+96],r9d
+    mov [rax+100],r8d
     mov [rax+104],rsi
+    sub rax,2048
+    dec rsi
+    inc edx
+    cmp edx,ecx
+    jb .release
+%else
+    mov [rax+104],rsi
+%endif
     sfence
     mov byte [dec_inv_all],1
     mov rdi,[wide_pool]
+%ifdef Q4_SLOT_ASYNC
+    call submit_decode
+    mov dword [slot_inflight],-1
+    call slot_wait_row
+%else
     call submit_decode_and_wait
+%endif
 %ifdef Q4_BATCH_TRACE
     call wide_trace
 %endif
@@ -295,17 +334,28 @@ bake_wide:
     mov rsi,[snorm]
     mov rdx,[sR_norm]
     call emit_body_projection
+%ifdef Q4_SLOT_ASYNC
+    mov ebx,[wide_live]
+.winner:
+    dec ebx                         ; match last-in-first-out delivery
+%else
     xor ebx,ebx
 .winner:
+%endif
     mov rdi,[wide_states+rbx*8]
     add rdi,12
     imul rsi,rbx,4
     imul rsi,[vocab]
     add rsi,[sR_norm]
     call emit_argmax_from
+%ifdef Q4_SLOT_ASYNC
+    test ebx,ebx
+    jnz .winner
+%else
     inc ebx
     cmp ebx,[wide_live]
     jb .winner
+%endif
 .head_done:
     mov byte [body_baking],0
     mov qword [batch],1

@@ -15,6 +15,14 @@ def check_paged(binary, read_symbols):
                         f'{build}/slot-wide'], cwd=root, check=True)
         paged = Path(tmp) / 'slot-wide'
         check_submissions(paged, read_symbols(paged))
+    # COW DMAs can signal between decode reservations. A linked plan
+    # must reserve a fresh range even on a cached, reordered submit.
+    asynchronous = Path(os.path.relpath(binary.parent, root)) / 'async-radix'
+    target = asynchronous / 'slot-wide'
+    subprocess.run(['make', '-s', '-W', 'tests/slot_wide.asm',
+                    f'BUILD={asynchronous}', f'SASS_DEFINES={flags}_ASYNC', target],
+                   cwd=root, check=True)
+    check_submissions(root / target, read_symbols(root / target))
 
 
 def check_submissions(binary, symbols):
@@ -38,7 +46,7 @@ def check_submissions(binary, symbols):
     def submit(signal):
         nonlocal plans
         count, live, seq = struct.unpack_from('<IIQ', plans)
-        assert (live, seq) == (mask, signal)
+        assert (live, seq) == (mask, signal), (live, seq, mask, signal)
         end = 16 + count * struct.calcsize(record)
         ops = list(struct.iter_unpack(record, plans[16:end]))
         tables = plans[end:end+8+65536]
@@ -57,7 +65,8 @@ def check_submissions(binary, symbols):
 
     used = set(shared.values())
     assert len(used) == 2
-    for tick, signal in enumerate((8, 12)):
+    signals = (11, 18) if 'wide_fence' in symbols else (8, 12)
+    for tick, signal in enumerate(signals):
         ops, tables = submit(signal)
         qks = [op for op in ops if op[0] == symbols['k_qk_rope_wide']]
         assert len(qks) == 10
