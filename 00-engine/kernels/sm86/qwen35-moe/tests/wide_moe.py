@@ -8,7 +8,8 @@ import subprocess
 def check_moe(directory, read_symbols, record):
     flags = '-DQ4_MIXED -DQ4_HTTP -DQ4_BATCH_WIDE -DQ4_MOE_WALK -DQ4_WIDE_MOE'
     for tag, extra in [('moe', ''), ('moe-x4', ' -DQ4_MOE_X4'),
-                       ('shared-down', ' -DQ4_MOE_X4 -DQ4_SHARED_DOWN')]:
+                       ('shared-down', ' -DQ4_MOE_X4 -DQ4_SHARED_DOWN'),
+                       ('expert-down', ' -DQ4_MOE_X4 -DQ4_EXPERT_DOWN')]:
         build = Path(os.path.relpath(directory)) / tag
         binary = build / 'slot-wide'
         defines = flags + extra
@@ -69,6 +70,8 @@ def run(binary, symbols, kernels, record, extra, mask, mode):
 
 def check_layers(launches, symbols, n, mode, extra):
     x4 = '-DQ4_MOE_X4' in extra
+    expert = '-DQ4_EXPERT_DOWN' in extra
+    batch_shared = expert or '-DQ4_SHARED_DOWN' in extra
 
     def buf(key):
         index = (symbols[key] - symbols['sx']) // 8
@@ -76,7 +79,8 @@ def check_layers(launches, symbols, n, mode, extra):
         return 0x100000000 + (index << 26)
 
     down = 'k_moe_down_q4k_accum' if mode == 18 else 'k_moe_down_q5k_accum'
-    names = {'k_hc_write', 'k_router_gemv2048', 'k_q4_moe_warp', 'k_q4_moe_group',
+    names = {'k_expert_down_q4', 'k_expert_down_q5',
+             'k_hc_write', 'k_router_gemv2048', 'k_q4_moe_warp', 'k_q4_moe_group',
              'k_q4_moe_iq4xs_walk', 'k_moe_down_q4k_accum', 'k_moe_down_q5k_accum',
              'k_gemv_q8_swiglu_4w', 'k_shared_gu_q8_dp4a'}
     ops = (op for op in launches if op[0] in names or
@@ -112,11 +116,16 @@ def check_layers(launches, symbols, n, mode, extra):
             assert struct.unpack_from('<QII4QIII', walk) == (
                 buf('s_exp_cnt'), n*8, 512, 0x810000000, 0x820000000,
                 buf('s_moe_out' if x4 else 'sx_norm'), buf('sup'), 3, 2048, 1088)
-            accum = take(down, n, (512, 128, 64))
+            if expert:
+                name = 'k_expert_down_q4' if mode == 18 else 'k_expert_down_q5'
+                accum = take(name, (n+3)//4, (2048, 128, 72))
+                assert struct.unpack_from('<IQ', accum, 60) == (n, buf('s_exp_cnt'))
+            else:
+                accum = take(down, n, (512, 128, 64))
             assert struct.unpack_from('<4Q5I', accum, 8) == (
                 buf('sup'), buf('sx'), buf('sids'), buf('sprob'),
                 2048, 512, 288 if mode == 18 else 352, 8, 0)
-        if grouped and '-DQ4_SHARED_DOWN' in extra and not (mode == 27 and layer == 5):
+        if grouped and batch_shared and not (mode == 27 and layer == 5):
             hidden = take('k_gemv_q8_swiglu_4w', n, (512, 128, 64))
             assert struct.unpack_from('<2Q3I', hidden, 8) == (
                 buf('sx_norm'), buf('sgate'), 512, 2048, 2176)

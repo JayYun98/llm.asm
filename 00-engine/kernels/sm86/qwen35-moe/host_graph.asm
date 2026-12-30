@@ -8671,6 +8671,31 @@ emit_one_layer:
     cmp byte [is_qwen4],0
     je .moe_down_res_ok
     mov dword [args+0x38],0         ; Qwen4: write routed output cleanly to sx
+%ifdef Q4_EXPERT_DOWN
+    cmp byte [body_group],0
+    je .regular_down
+    cmp qword [ffwidth],512
+    jne .regular_down
+    extern k_expert_down_q4,k_expert_down_q5
+    ARG64_AT 0x40,[s_exp_cnt]
+    mov ecx,[batch]
+    mov [args+0x3c],ecx
+    add ecx,3
+    shr ecx,2
+    mov [grid_y],ecx
+    mov dword [grid_z],1
+    mov rdx,[r13+ED]
+    mov edi,k_expert_down_q4
+    mov eax,k_expert_down_q5
+    cmp dword [rdx+tensor.type],13
+    cmove edi,eax
+%ifdef Q4_BATCH_TRACE
+    mov byte [wide_msg.down],'1'
+%endif
+    OP_EX edi,2048,128,72,4096
+    jmp .moe_shared
+.regular_down:
+%endif
 %ifdef Q4_DOWN_WINDOWS
     ; At B13 the second window has only one token on its second pass.
     mov rax,[batch]

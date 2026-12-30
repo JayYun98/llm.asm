@@ -673,11 +673,29 @@ scatter buffer. `make test-wide-plan` checks both variants, including
 mixed layouts and slot replacement. `make test-iq4-walk test-iq4-x4`
 compares emulated outputs with the single-row kernel.
 
+#### Group routed Down by expert
+
+Add `-DQ4_EXPERT_DOWN` to the `Q4_WIDE_MOE` build to share Q4_K or
+Q5_K Down weights across rows for 512-wide experts. The grouping
+kernel also sorts the routes in tiles of up to four live rows. Each
+tile counts disjoint adjacent pairs with the same expert. Fewer than
+four matching pairs use the original four-column-per-CTA code, without
+cross-warp exchange. Otherwise each warp reads eight jobs and reuses
+both weight blocks for consecutive
+matches. The four warps exchange lane dots through 4 KiB of shared
+memory so each row applies its probabilities in the original order.
+Other expert widths keep the existing routed Down kernel.
+
+This option also enables `Q4_SHARED_DOWN`. With `-DQ4_BATCH_TRACE`,
+`down=1` marks an adaptive launch, not the number of reused weights.
+Run `make test-iq4-walk` to compare emulated output bits and weight
+reads against the stock kernels.
+
 #### Batch the shared expert after routed Down
 
 Add `-DQ4_SHARED_DOWN` to the `Q4_WIDE_MOE` build to keep 3 to 16 live
 rows together through the shared expert and the residual write. With
-contiguous Q8_0 Gate, Up and Down and a shared width of 512, the graph submits
+Q8_0 Gate, Up and Down and a shared width of 512, the graph submits
 three kernels per layer instead of three per row. Each row keeps its
 own FP32 activations, sigmoid scale and residual. Other shared layouts
 keep the per-row path.
