@@ -21,8 +21,8 @@
     mov dword [slot_nstop+4],1
     mov dword [slot_stops+32],111
 .no_stops:
-    mov edi,256
-    mov esi,2
+    mov edi,SLOT_MAX*128
+    mov esi,[slot_count]
     mov edx,2048
     mov ecx,1
     xor r8d,r8d
@@ -30,7 +30,8 @@
     test rax,rax
     jz usage_error
     mov [slot_arena],rax
-    mov dword [slot_live],3
+    mov eax,[options]
+    mov [slot_live],eax
     xor ebx,ebx
 .slot:
     mov edi,ebx
@@ -81,7 +82,7 @@
     test rax,rax
     jnz usage_error
     inc ebx
-    cmp ebx,2
+    cmp ebx,[slot_count]
     jb .slot
     call slot_mtp_bake
     jmp slot_done
@@ -93,7 +94,7 @@
 
 section .bss
 alignb 1024
-test_static: resb 12<<20
+test_static: resb 100<<20
 test_used: resq 1
 section .text
 global __wrap_gpu_alloc
@@ -105,7 +106,7 @@ __wrap_gpu_alloc:
     jz .done
     mov rax,[test_used]
     add [test_used],rdi
-    cmp qword [test_used],12<<20
+    cmp qword [test_used],100<<20
     ja usage_error
     add rax,test_static
 .done:
@@ -118,7 +119,7 @@ __wrap_gpu_submit_compute:
     mov r8d,[rdi+20]
     shl r8,8
     mov r9,r8
-    mov ecx,2*MTP_VERIFY_QMDS+16
+    mov ecx,SLOT_MAX*(MTP_VERIFY_QMDS+8)
     xor r10d,r10d
     xor r11d,r11d
 .walk:
@@ -137,8 +138,8 @@ __wrap_gpu_submit_compute:
     mov eax,edx
     sub eax,test_states
     shr eax,8
-    cmp eax,1
-    ja usage_error
+    cmp eax,[slot_count]
+    jae usage_error
     mov esi,[slot_token+rax*4]
     inc esi
     cmp r9,[mtp_draft_pool0]
@@ -164,16 +165,20 @@ __wrap_gpu_submit_compute:
 .tail:
     cmp r8,[slot_mtp_tail]
     jne .release
-    cmp r10d,2
+    cmp r10d,[slot_mtp_n]
     jne usage_error
-    cmp r11d,4
+    add r10d,r10d
+    cmp r11d,r10d
     jne usage_error
-    mov eax,[test_ctrl+0x6000]
-    cmp eax,[slot_token]
+    mov ecx,[slot_mtp_n]
+.check_inputs:
+    mov edi,[slot_mtp_ids+rcx*4-4]
+    mov edx,edi
+    shl edx,8
+    mov eax,[test_ctrl+rdx+0x6000]
+    cmp eax,[slot_token+rdi*4]
     jne usage_error
-    mov eax,[test_ctrl+0x6100]
-    cmp eax,[slot_token+4]
-    jne usage_error
+    loop .check_inputs
 .release:
     cmp dword [r8+100],QMD_REL0_FLAGS_64B
     jne usage_error

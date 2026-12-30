@@ -138,7 +138,7 @@ def slot_mtp(build):
                     'SASS_DEFINES=' + flags,
                     str(exe)], check=True)
     engine = build / 'qwen35'
-    for bad in (['--slots', '4'], ['--no-mtp'], ['--slot-http'], ['--temp', '1'],
+    for bad in (['--slots', '3'], ['--no-mtp'], ['--slot-http'], ['--temp', '1'],
                 ['--max-seq', '2052'], ['--kv-fp32']):
         r = subprocess.run([engine, '--slot-stream', '--slot-mtp', '--max-seq', '1024',
                             '-m', '/missing', *bad], capture_output=True, timeout=5)
@@ -183,6 +183,17 @@ def slot_mtp(build):
     assert frames[-1] == (0xffffffff, 1)
     assert b'Q4_SLOT_MTP slot=1 accept=1' in r.stderr
     assert b'Q4_SLOT_MTP slot=1 accept=0' in r.stderr
+    for width in (4, 8, 16):
+        init = struct.pack('<4I', (1 << width)-1, width << 8, 0, 0)
+        r = subprocess.run([exe], input=init + step + header(3, 1) + step * 2,
+                           capture_output=True, timeout=45, check=True)
+        rows = list(struct.iter_unpack('<II', r.stdout))
+        assert f'chain={width:02d}'.encode() in r.stderr
+        for slot in range(width):
+            got = [v for i, v in rows if i == slot]
+            assert got == [100 + 8*slot + i for i in range(1, 2 if slot == 1 else 4)]
+        assert rows[-1] == (0xffffffff, (1 << width)-3)
+    print('Slot MTP: 4/8/16 linked verification and sparse refill passed')
     print('Slot MTP: paired heads, mixed acceptance, queue, EOS, cancellation and guards passed')
 
 

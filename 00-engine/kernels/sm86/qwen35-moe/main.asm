@@ -243,7 +243,7 @@ usage: db 'qwen35 -m MODEL --gpu N [-p TEXT | --chat | --token ID | --input-ids 
 %ifdef Q4_MIXED
     db '  [--slot-stream [--slots N] [--slot-trace]]',10
 %ifdef Q4_SLOT_MTP
-    db '  [--slot-mtp] (--slot-stream --slots 2 --kv-fp16 --temp 0 --max-seq <=2051)',10
+    db '  [--slot-mtp] (--slot-stream --slots 2|4|8|16 --kv-fp16 --temp 0 --max-seq <=2051)',10
 %endif
 %ifdef Q4_SLOT_SAMPLE
     db '  Slot sampling: --slot-stream --temp T --top-k 2 [--top-p 1] [--seed N]',10
@@ -613,7 +613,7 @@ _start:
 %ifdef Q4_SLOT_MTP
     cmp byte [slot_mtp_on],0
     je .ordinary
-    mov edi,4*2048*4
+    imul edi,[slot_count],2*2048*4
     xor esi,esi
     call alloc_checked
     mov [slot_mtp_inputs],rax

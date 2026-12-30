@@ -82,8 +82,6 @@ slot_check_options:
     jne usage_error
     cmp qword [max_seq],2051
     ja usage_error
-    cmp dword [slot_count],2
-    ja usage_error
 .ordinary:
 %endif
     cmp byte [slots_on],0
@@ -232,7 +230,8 @@ slot_loop:
 %ifdef Q4_SLOT_MTP
     cmp byte [slot_mtp_on],0
     je .ordinary
-    mov rax,[ctrl]
+    imul eax,[slot_current],CHUNK*4
+    add rax,[ctrl]
     add rax,0x6000
     mov [token_ids_va],rax
     imul rdi,[hc_dim],CHUNK*4

@@ -555,19 +555,20 @@ the CLI `--seed` value or a fresh seed from `getrandom` if you omit it.
 Opcode 6 has no seed field. It never reuses a seed override from
 BEGIN_SEEDED (4), even when you reuse the same slot.
 
-### Paired slot MTP
+### Multi-slot MTP
 
 Build with `-DQ4_MIXED -DQ4_SLOT_MTP`. Run a Qwen4 worker with
 `--slot-stream --slots 2 --slot-mtp --kv-fp16 --max-seq 1024 --temp 0`
 and the main and PLE shards. Omit `--no-mtp`. The wire format is unchanged.
 
-Both ready slots propose one token each. A single verification submission
-runs the two causal trunks in order, then projects both inputs together
-and both drafts together with the Q6_K pair kernel. A match queues the
+Use 2, 4, 8 or 16 slots. The worker takes an even run of consecutive
+eligible decode rows. Each proposes one token. A single verification
+submission runs the private causal trunks in order, then the Q6_K head
+projects each pair of inputs and each pair of drafts. A match queues the
 next prediction for that slot. A miss or suppressed token restores its
 one-row state. Each STEP still returns at most one ID per slot. A lone
 decoder or a peer with a queued token uses the private graph. With
-`--slot-trace`, `chain=02` marks a joint verification and
+`--slot-trace`, the `chain` field gives the largest joint verification width and
 `Q4_SLOT_MTP` reports each decision.
 
 This path requires SM86, the 40-layer trunk with block 40, width 2048,
