@@ -4,19 +4,50 @@ section .bss
 fork_src: resd 1
 fork_input: resd 1
 fork_limit: resd 1
+slot_saved: resd 1
+slot_suffix: resd 1
+fork_extra: resd 1
 section .text
 slot_fork:
     cmp byte [slots_on],1
     jne slot_discard
     cmp dword [temperature],0
     jne slot_discard
-    cmp dword [slot_req+8],12
-    jne slot_discard
+    mov eax,[slot_req+8]
+    sub eax,12
+    cmp dword [slot_req],13
+    je .turn
+    test eax,eax
+    jnz slot_discard
+.turn:
+    cmp eax,4*turn_id_capacity
+    ja slot_discard
+    test al,3
+    jnz slot_discard
+    shr eax,2
+    mov [fork_extra],eax
     mov edi,fork_src
     mov esi,12
     call abi_read_exact
     cmp eax,1
     jne usage_error
+    mov ecx,[fork_extra]
+    test ecx,ecx
+    jz .source
+    mov edi,text_ids
+    lea esi,[rcx*4]
+    call abi_read_exact
+    cmp eax,1
+    jne usage_error
+    mov ecx,[fork_extra]
+.check:
+    dec ecx
+    mov eax,[text_ids+rcx*4]
+    cmp rax,[vocab]
+    jae slot_reject
+    test ecx,ecx
+    jnz .check
+.source:
     mov r13d,[slot_req+4]
     cmp r13d,[slot_count]
     jae slot_reject
@@ -50,6 +81,10 @@ slot_fork:
     test edi,edi
     jz slot_reject
     add rdi,r12
+    mov eax,[fork_extra]
+    add rdi,rax
+    cmp rdi,turn_id_capacity
+    ja slot_reject
     cmp rdi,[max_seq]
     ja slot_reject
     cmp rdi,KV_NBLOCKS*256
@@ -78,6 +113,14 @@ slot_fork:
     mov esi,r13d
     mov edx,r12d
     mov ecx,[fork_limit]
+    ; First input plus any continuation form the new prefill suffix.
+    ; Its final row yields the first of the requested outputs.
+    cmp dword [slot_req],13
+    jne .admit
+    add edx,[fork_extra]
+    inc edx
+    dec ecx
+.admit:
     call sb_admit
     test rax,rax
     jnz fail_gpu
@@ -116,6 +159,23 @@ slot_fork:
     mov eax,[fork_input]
     mov [slot_token+r13*4],eax
     mov dword [slot_nstop+r13*4],0
+    cmp dword [slot_req],12
+    jne .extend
+    bts [slot_saved],r13d
+    jmp .ready
+.extend:
+    cmp dword [slot_req],13
+    jne .ready
+    bts [slot_suffix],r13d
+    imul edi,r13d,turn_id_capacity*4
+    lea rdi,[rdi+r12*4+slot_ids]
+    stosd
+    mov esi,text_ids
+    mov ecx,[fork_extra]
+    lea eax,[r12+rcx+1]
+    mov [slot_prompt+r13*4],eax
+    rep movsd
+.ready:
 
     mov rax,[qmd_pool]
     mov [target_pool],rax

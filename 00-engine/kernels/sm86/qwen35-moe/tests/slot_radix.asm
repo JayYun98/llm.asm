@@ -175,6 +175,16 @@ decode_step_and_head:
     jmp test_submit
 
 forward:
+%ifdef Q4_RADIX
+    ; The integer mock otherwise hides divergence between decode and
+    ; chunked floating-point projections on a resumed turn.
+    mov eax,[slot_current]
+    bt [slot_suffix],eax
+    jnc .ordinary
+    cmp edx,1
+    jne fail_gpu
+.ordinary:
+%endif
     mov r12,rsi
     mov r13,rdx
     mov rdi,[position]

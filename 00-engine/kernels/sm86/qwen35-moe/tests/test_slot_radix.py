@@ -211,6 +211,23 @@ def branches(reference, tight, args):
     assert [r[1] for r, _ in rows if 1 in r] == ids[:5]
     assert [r[2] for r, _ in rows if 2 in r] == ids[1:3]
     assert rows[-1][1] == 0
+    def extend(dst, src, ids):
+        return struct.pack('<6I', 13, dst, 8 + len(ids)*4, src, ids[0], 5) + struct.pack(
+            '<' + 'I'*(len(ids)-1), *ids[1:])
+
+    keep = struct.pack('<I', 12) + fork(1, limit=1)[4:]
+    tx = a + step * 2 + keep + cancel(0) + step * 3
+    tx += extend(2, 1, [65, 256]) + extend(2, 1, list(b"first")) + step * 5
+    tx += extend(0, 1, list(b"second")) + cancel(1) + step * 5
+    raw, log = exchange(tight, tx, args)
+    rows = parse(raw)
+    assert rows[5:9] == [({}, 2)] * 4 and rows[9] == ({reject: 2}, 2)
+    for dst, suffix in [(2, b'first'), (0, b'second')]:
+        cold, _ = exchange(reference, begin(dst, b'x'*281 + suffix) + step * 8, args)
+        want = [r[dst] for r, _ in parse(cold) if dst in r][:5]
+        assert len(want) == 5 and [r[dst] for r, _ in rows[10:] if dst in r] == want
+    assert rows[-1][1] == 0
+    print('Saved session: parent retirement, two suffixes, invalid ID and COW passed')
     print('Decode fork: tight credits, independent tails, alternative token and nested fork passed')
 
 
