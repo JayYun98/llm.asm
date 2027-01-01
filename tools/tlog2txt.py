@@ -32,15 +32,21 @@ def load_tokenizer(path):
         vocab = struct.unpack_from("<I", head, 32)[0]
         blob = struct.unpack_from("<Q", head, 64)[0]
         # the header is read from a file, so check every size against the file before reading
-        if blob + 32 > size:
+        if not 72 <= blob <= size - 32:
             sys.exit(f"{path}: tokenizer section is outside the file")
         f.seek(blob)
-        _, off_offsets, off_bytes, _ = struct.unpack("<QQQQ", f.read(32))
-        if not 0 < vocab <= MAX_VOCAB or blob + off_offsets + 4 * (vocab + 1) > size:
+        _, off_offsets, off_bytes, off_merges = struct.unpack("<QQQQ", f.read(32))
+        if not 0 < vocab <= MAX_VOCAB:
             sys.exit(f"{path}: bad vocabulary table")
+        table_size = 4 * (vocab + 1)
+        # Token data must remain inside its own section, not merely inside
+        # the model file (which also contains merge data and weights).
+        if not (32 <= off_offsets and off_offsets + table_size <= off_bytes
+                <= off_merges <= size - blob):
+            sys.exit(f"{path}: bad tokenizer section bounds")
         f.seek(blob + off_offsets)
-        offs = struct.unpack(f"<{vocab + 1}I", f.read(4 * (vocab + 1)))
-        if blob + off_bytes + offs[-1] > size or any(a > b for a, b in zip(offs, offs[1:])):
+        offs = struct.unpack(f"<{vocab + 1}I", f.read(table_size))
+        if offs[0] != 0 or offs[-1] > off_merges - off_bytes or any(a > b for a, b in zip(offs, offs[1:])):
             sys.exit(f"{path}: bad token offsets")
         f.seek(blob + off_bytes)
         data = f.read(offs[-1])
